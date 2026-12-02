@@ -73,7 +73,7 @@ model = "gpt-4o"
 
 [provider.anthropic]
 api_key = "sk-ant-..."
-model = "claude-sonnet-4-20250514"
+model = "claude-sonnet-4-5"
 
 [provider.ollama]
 base_url = "http://localhost:11434"
