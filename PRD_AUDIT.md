@@ -1,6 +1,6 @@
 # CACode — Product Requirements Document & Audit
 
-**Product:** CACode v1.2.0
+**Product:** CACode v1.3.0
 **Author:** Cecep Saeful Azhar Hidayat, ST
 **Last Updated:** 2026-11-03
 
@@ -18,7 +18,9 @@ Status is only "Implemented" when an automated test proves the behaviour (test n
 | FR-06 | TUI — independent tabs, streaming, status telemetry | Implemented | `runtime_tests::tab_switch_mid_turn_does_not_wedge_other_tabs` |
 | FR-07 | Settings / config — secrets in encrypted vault, plaintext migration | Implemented | `config::tests::test_secrets_go_to_vault_not_toml`, `test_plaintext_config_is_migrated`, `vault::tests::*` |
 | FR-08 | About | Implemented | — |
-| FR-09 | Billing info (unshipped items marked "roadmap") | Implemented | — |
+| FR-09 | Free & open source — no tiers/license keys (billing removed in v1.3.0) | Implemented | `cacode about` |
+| FR-28 | `cacode doctor` health check | Implemented | `doctor::tests::*` |
+| FR-29 | First-run setup wizard (`cacode setup`) | Implemented | `setup::tests::*` |
 | FR-10 | File ops — numbered/paginated read, atomic write, must-read-first, stale detection, undo | Implemented | `tools::tests::edit_requires_read_and_detects_stale_file_then_undo` |
 | FR-11 | Bash — permission gate (ask/auto-edit/yolo/read-only), timeout, process-group kill, background jobs, output truncation | Implemented | `tools::tests::ask_mode_without_frontend_denies_bash_but_allows_allowlisted`, `bash_exit_code_truncation_timeout_and_key_scrub`, `cancel_kills_whole_process_group`, `background_jobs` |
 | FR-12 | Search — ignore-aware grep/glob, symbol lookup | Implemented | `tools::tests::grep_and_glob_respect_ignores`, `find_symbol_tool` |
@@ -46,5 +48,5 @@ Status is only "Implemented" when an automated test proves the behaviour (test n
 - The code highlighter in the TUI is keyword-based, not a full grammar.
 - Built-in model prices must be verified against provider pages; override in `~/.cacode/pricing.toml`.
 - Ollama's OpenAI endpoint uses the server's default `num_ctx`; set a larger context in the Ollama Modelfile for long sessions.
-- License keys are validated offline by checksum only (not cryptographically signed).
-- Roadmap (not shipped): cross-session memory sync, dual-agent debate loops.
+- `indexing_slicing` lint is not yet enforced (~70 sites in tui.rs, search_replace.rs, llm, bash); `unwrap`/`expect` are denied in production code.
+- Roadmap: see Notes/4 - Product/24 CACode/PRD-v2.md.

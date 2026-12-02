@@ -1,9 +1,10 @@
 //! CACode - Core library definitions.
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod commands;
 pub mod config;
 pub mod events;
-pub mod license_local;
 pub mod hooks;
 pub mod llm;
 pub mod mcp;

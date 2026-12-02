@@ -103,6 +103,13 @@ pub fn looks_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8192).any(|b| *b == 0)
 }
 
+/// Compile a regex from a compile-time literal. A bad literal is a programmer error caught by the
+/// unit tests that exercise every call site, so this is the single audited `expect` in the crate.
+#[allow(clippy::expect_used)]
+pub fn static_regex(pattern: &str) -> regex::Regex {
+    regex::Regex::new(pattern).expect("static regex literal must compile")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

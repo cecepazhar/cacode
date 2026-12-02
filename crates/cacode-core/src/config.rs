@@ -45,8 +45,9 @@ pub struct CaCodeConfig {
     pub theme: String,
     #[serde(default = "default_app_name")]
     pub app_name: String,
-    #[serde(default)]
-    pub pro_license_key: Option<String>,
+    /// Max concurrently running subagents (1..=64).
+    #[serde(default = "default_max_subagents")]
+    pub max_subagents: usize,
     #[serde(default)]
     pub custom_providers: Vec<CustomProviderConfig>,
     #[serde(default)]
@@ -93,7 +94,9 @@ fn default_permission_mode() -> String { "ask".into() }
 fn default_max_steps() -> usize { 25 }
 
 /// Config keys whose values are secrets and live in the encrypted vault.
-pub const SECRET_FIELDS: &[&str] = &["openai_api_key", "anthropic_api_key", "router9_api_key", "antigravity_zen_api_key", "pro_license_key"];
+pub const SECRET_FIELDS: &[&str] = &["openai_api_key", "anthropic_api_key", "router9_api_key", "antigravity_zen_api_key"];
+
+fn default_max_subagents() -> usize { 8 }
 
 fn default_max_retries() -> usize { 3 }
 fn default_theme() -> String { "teal".into() }
@@ -122,7 +125,7 @@ impl Default for CaCodeConfig {
             thinking_mode: "Fast".into(),
             theme: default_theme(),
             app_name: default_app_name(),
-            pro_license_key: None,
+            max_subagents: default_max_subagents(),
             custom_providers: Vec::new(),
             fallback_1: None,
             fallback_2: None,
@@ -140,73 +143,6 @@ impl Default for CaCodeConfig {
 }
 
 impl CaCodeConfig {
-    pub fn is_pro(&self) -> bool {
-        match self.pro_license_key.as_ref() {
-            Some(k) if !k.trim().is_empty() => Self::parse_ca_license_key(k).is_some(),
-            _ => false,
-        }
-    }
-
-    /// Validate a CA license key in the new format: CA[PRODUCT][TIER]-[RAND6]-[CK]
-    pub fn validate_license_key(key: &str) -> bool {
-        Self::parse_ca_license_key(key).is_some()
-    }
-
-    /// Parse and validate a CA license key.
-    /// Returns `Some((product, tier))` on success, `None` on failure.
-    fn parse_ca_license_key(key: &str) -> Option<(String, String)> {
-        let upper = key.trim().to_uppercase();
-        let parts: Vec<&str> = upper.split('-').collect();
-        if parts.len() != 3 {
-            return None;
-        }
-        let prefix_tier = parts[0];
-        let rand_part = parts[1];
-        let ck_str = parts[2];
-        if prefix_tier.len() != 6 {
-            return None;
-        }
-        if rand_part.len() != 6 {
-            return None;
-        }
-        if ck_str.len() != 1 {
-            return None;
-        }
-        if !prefix_tier.starts_with("CA") {
-            return None;
-        }
-        let product = &prefix_tier[2..4];
-        let tier = &prefix_tier[4..6];
-        let allowed: [&str; 10] = ["TM", "MK", "CD", "SH", "TB", "PS", "UI", "AA", "CF", "CB"];
-        if !allowed.contains(&product) {
-            return None;
-        }
-        if tier.parse::<u8>().is_err() {
-            return None;
-        }
-        if !rand_part.chars().all(|c| c.is_ascii_alphanumeric()) {
-            return None;
-        }
-        // checksum mod‑10
-        let mut sum: u32 = 0;
-        for ch in upper[..upper.len() - 2].chars() {
-            let val = if ch.is_ascii_digit() {
-                (ch as u8 - b'0') as u32
-            } else if ch.is_ascii_uppercase() {
-                (ch as u8 - b'A' + 10) as u32
-            } else {
-                0
-            };
-            sum += val;
-        }
-        let expected_ck = ((10 - (sum % 10)) % 10) as u8;
-        let provided_ck = ck_str.parse::<u8>().ok()?;
-        if expected_ck != provided_ck {
-            return None;
-        }
-        Some((product.to_string(), tier.to_string()))
-    }
-
     pub fn config_path() -> Result<PathBuf> {
         let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Home directory not found"))?;
         Ok(home.join(".cacode").join("config.toml"))
@@ -226,7 +162,6 @@ impl CaCodeConfig {
             "anthropic_api_key" => Some(&mut self.anthropic_api_key),
             "router9_api_key" => Some(&mut self.router9_api_key),
             "antigravity_zen_api_key" => Some(&mut self.antigravity_zen_api_key),
-            "pro_license_key" => Some(&mut self.pro_license_key),
             _ => None,
         }
     }
@@ -349,7 +284,7 @@ impl CaCodeConfig {
             ("Theme Style", "CACODE_THEME", "theme", self.theme.clone()),
             ("Thinking Mode", "CACODE_THINKING_MODE", "thinking_mode", self.thinking_mode.clone()),
             ("User Name (Greeting)", "CACODE_USER_NAME", "user_name", self.user_name.clone()),
-            ("Pro License Key", "CACODE_PRO_LICENSE", "pro_license_key", Self::mask(&self.pro_license_key.clone().unwrap_or_default())),
+            ("Max Subagents (1-64)", "CACODE_MAX_SUBAGENTS", "max_subagents", self.max_subagents.to_string()),
             ("Fallback Tier 1", "CACODE_FALLBACK_1", "fallback_1", self.fallback_1.clone().unwrap_or_else(|| "(none)".into())),
             ("Fallback Tier 2", "CACODE_FALLBACK_2", "fallback_2", self.fallback_2.clone().unwrap_or_else(|| "(none)".into())),
             ("Fallback Tier 3", "CACODE_FALLBACK_3", "fallback_3", self.fallback_3.clone().unwrap_or_else(|| "(none)".into())),
@@ -392,7 +327,7 @@ impl CaCodeConfig {
             "thinking_mode" => { if let Some(v) = val { self.thinking_mode = v; } }
             "user_name" => { if let Some(v) = val { self.user_name = v; } }
             "system_persona" => { if let Some(v) = val { self.system_persona = v; } }
-            "pro_license_key" => self.pro_license_key = val,
+            "max_subagents" => { if let Some(n) = val.and_then(|v| v.parse::<usize>().ok()) { self.max_subagents = n.clamp(1, 64); } }
             "fallback_1" => self.fallback_1 = val,
             "fallback_2" => self.fallback_2 = val,
             "fallback_3" => self.fallback_3 = val,
@@ -521,24 +456,6 @@ mod tests {
         assert_eq!(parsed.fallback_1.as_deref(), Some("groq-llama"));
         assert_eq!(parsed.fallback_2.as_deref(), Some("ollama"));
         assert_eq!(parsed.max_retries, 3);
-    }
-
-    #[test]
-    fn test_pro_license_detection() {
-        let mut cfg = CaCodeConfig::default();
-        assert!(!cfg.is_pro());
-
-        cfg.pro_license_key = Some("   ".to_string());
-        assert!(!cfg.is_pro());
-
-        // Legacy free-form keys are no longer accepted (format CA[PRODUCT][TIER]-[RAND6]-[CK]).
-        cfg.pro_license_key = Some("CACODE-PRO-KEY-2026".to_string());
-        assert!(!cfg.is_pro());
-
-        cfg.pro_license_key = Some("CACD99-ABC123-6".to_string());
-        assert!(cfg.is_pro());
-        cfg.pro_license_key = Some("CACD99-ABC123-7".to_string());
-        assert!(!cfg.is_pro(), "bad checksum must fail");
     }
 
     #[test]

@@ -244,7 +244,7 @@ impl ToolContext {
             }
             None => *guard = Some(SymbolIndex::load_or_build(self.workspace.root())),
         }
-        let idx = guard.as_ref().expect("index set above");
+        let idx = guard.as_ref().ok_or_else(|| anyhow!("symbol index unavailable"))?;
         let hits = idx.find(name, kind, 50);
         if hits.is_empty() {
             return Ok(format!("No symbol matching '{}' ({} symbols indexed). Try grep.", name, idx.len()));

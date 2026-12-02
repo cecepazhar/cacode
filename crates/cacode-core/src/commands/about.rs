@@ -21,8 +21,9 @@ pub fn run() -> Result<()> {
     println!("  • Permission modes: ask · auto-edit · yolo · read-only.");
     println!("  • Auto-compaction of long conversations; repo context + symbol map.");
     println!("  • Local token usage monitor/proxy (:8000) & model-aware cost reports.");
-    println!("  • Multi-Tab sessions running independently (Pro).");
-    println!("  • Parallel subagents via the `task` tool: 5 concurrent (Free), 49 (Pro).");
+    println!("  • Multi-Tab sessions running independently.");
+    println!("  • Parallel subagents via the `task` tool: configurable (default 8, max 64).");
+    println!("  • 100% free & open source (MIT OR Apache-2.0). No tiers, no license keys, no telemetry.");
     println!("  • Thinking modes Fast / Analytical / Deep (prompt-level guidance).");
     println!();
     Ok(())

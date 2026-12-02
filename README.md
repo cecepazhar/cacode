@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.2.0-blue?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-1.3.0-blue?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" />
 </p>
@@ -18,7 +18,7 @@ Full-lifecycle sovereign Rust development assistant with a **ReAct agent loop**,
 - **Resilient routing** — HTTP timeouts (first byte / idle), typed errors, exponential backoff with jitter, `Retry-After` honoured, 3-tier fallback chain and a per-provider circuit breaker (the primary is retried after a cooldown, never replaced permanently).
 - **Sandboxed tools** — `read_file` (numbered, paginated), `write_file` / `edit_file` (atomic write, must-read-first, stale-file detection, unique-match patching, `/undo`), `bash` (timeout, exit code, background jobs, process-group kill, API keys scrubbed from the env), `grep` / `glob` / `list_dir` (respect `.gitignore`, `.ignore`, `.cacodeignore`), `find_symbol`, `task` (subagents).
 - **Permission modes** — `ask` (diff approval dialog), `auto-edit`, `yolo`, `read-only` (`/permissions`, `CACODE_PERMISSION_MODE`).
-- **Parallel subagents** — `task` tool, fresh context, read-only by default, 5 concurrent (Free) / 49 (Pro), step / token / time budgets; reports carry evidence from commands that actually ran and are flagged `UNVERIFIED` otherwise.
+- **Parallel subagents** — `task` tool, fresh context, read-only by default, configurable (`max_subagents`, default 8, max 64), step / token / time budgets; reports carry evidence from commands that actually ran and are flagged `UNVERIFIED` otherwise.
 - **Long conversations** — auto-compaction at 80 % of the model window, provider "context too long" errors trigger compaction + retry, `/compress` runs in the background.
 - **Repo context** — cwd, git branch/status/log, ignore-aware tree, `CACODE.md` / `AGENTS.md` project instructions and a symbol map injected into the system prompt.
 - **TUI** — independent tabs, streaming output, approval/diff dialog, `@file` mentions, Ctrl+R history search, persistent history, bracketed paste folding, code highlighting, live status (elapsed / active tool / tok/s).
@@ -32,13 +32,9 @@ Full-lifecycle sovereign Rust development assistant with a **ReAct agent loop**,
 - **tree-sitter symbol index** — Rust, Go, TS/TSX/JS, Python, C# (regex fallback for files with syntax errors).
 - **Model-aware cost reports** — one pricing table (`~/.cacode/pricing.toml` overrides); estimated counts and unknown prices are flagged instead of silently reported.
 
-## Tiers
+## Free & open source
 
-| Tier | Price | Includes |
-|------|-------|----------|
-| **Free Core** | $0 | BYOK chat agent, CLI tools, local monitor |
-| **Pro Sovereign** | $39 | Priority models, advanced reports, workspace sync |
-| **Ultra Pro** | $89 | Full autonomy suite, team dashboards, SLA support |
+CACode is **100% free** (MIT OR Apache-2.0): no tiers, no license keys, no accounts, no telemetry. You only pay your model provider — or nothing with local models (Ollama).
 
 ## Installation
 
@@ -54,7 +50,8 @@ cacode chat         # Start chat session
 cacode monitor --endpoint https://api.openai.com --fallback http://localhost:20128   # token proxy on :8000
 cacode report       # Show usage reports
 cacode about        # Product info and version
-cacode billing      # Billing and tier details
+cacode setup        # First-run wizard: pick a provider, key goes to the encrypted vault
+cacode doctor       # Check providers, keys, vault, sandbox, git, MCP (exit 1 on failure)
 ```
 
 ## Configuration
@@ -104,7 +101,7 @@ Runs 7 tasks (question, bug fix, feature + test, multi-file rename, subagents, r
 ## Development
 
 ```bash
-cargo test --workspace      # 132 tests incl. mock-provider end-to-end agent tests
+cargo test --workspace      # tests incl. mock-provider end-to-end agent tests
 cargo clippy --workspace --all-targets
 ```
 

@@ -89,7 +89,7 @@ pub async fn run(opts: HeadlessOptions) -> Result<i32> {
         agent.permission_mode = m;
     }
     agent.max_steps = opts.max_steps.unwrap_or(cfg.max_steps.max(1));
-    agent.subagent_limit = if cfg.is_pro() { 49 } else { 5 };
+    agent.subagent_limit = cfg.max_subagents.clamp(1, 64);
     agent.context_window_override = (cfg.context_window > 0).then_some(cfg.context_window);
     agent.sandbox = cfg.sandbox_config();
     agent.web_allow_domains = cfg.web_allow_domains.clone();

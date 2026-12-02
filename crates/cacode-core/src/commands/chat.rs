@@ -110,7 +110,7 @@ pub struct ReActAgent {
     /// Tool mode per provider label, learned at runtime (`ToolsUnsupported`).
     pub tool_modes: Arc<Mutex<HashMap<String, ToolMode>>>,
     pub tool_ctx: Option<ToolContext>,
-    /// Max concurrently running subagents (free 5, pro 49).
+    /// Max concurrently running subagents (config `max_subagents`, default 8, max 64).
     pub subagent_limit: usize,
     /// Token budget for one turn (subagent watchdog). 0 = unlimited.
     pub turn_token_budget: i64,
@@ -364,7 +364,7 @@ impl ReActAgent {
             ctx.web_allowlist.extend(self.web_allow_domains.iter().cloned());
             self.tool_ctx = Some(if self.is_subagent { ctx } else { ctx.with_extensions() });
         }
-        Ok(self.tool_ctx.clone().expect("set above"))
+        self.tool_ctx.clone().ok_or_else(|| anyhow!("tool context unavailable"))
     }
 
     fn repo_context(&self, ctx: &ToolContext) -> String {
@@ -631,7 +631,7 @@ impl ReActAgent {
     /// the model ignored them.
     pub fn parse_tool_calls(&self, content: &str) -> Vec<ToolCall> {
         static FENCE: OnceLock<Regex> = OnceLock::new();
-        let json_block_re = FENCE.get_or_init(|| Regex::new(r"(?s)```json\s*(\[.*?\]|\{.*?\})\s*```").expect("static regex"));
+        let json_block_re = FENCE.get_or_init(|| crate::text::static_regex(r"(?s)```json\s*(\[.*?\]|\{.*?\})\s*```"));
         let mut fenced = Vec::new();
         for caps in json_block_re.captures_iter(content) {
             if let Some(mat) = caps.get(1) {
@@ -1024,7 +1024,7 @@ pub async fn run() -> Result<()> {
     if let Some(m) = PermissionMode::parse(&cfg.permission_mode) {
         agent.permission_mode = m;
     }
-    agent.subagent_limit = if cfg.is_pro() { 49 } else { 5 };
+    agent.subagent_limit = cfg.max_subagents.clamp(1, 64);
     agent.sandbox = cfg.sandbox_config();
     agent.web_allow_domains = cfg.web_allow_domains.clone();
     let hist_path = dirs::home_dir().unwrap_or_default().join(".cacode").join("repl_history.txt");

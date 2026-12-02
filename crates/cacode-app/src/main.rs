@@ -1,3 +1,6 @@
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
@@ -41,8 +44,10 @@ struct Cli {
 enum Commands {
     /// Show the about page (project description, author, license)
     About,
-    /// Show the billing information (pricing tiers, cost per model)
-    Billing,
+    /// Check your setup: providers, keys, vault, sandbox, git, MCP (exit 1 on failure)
+    Doctor,
+    /// Interactive first-run setup: pick a provider and store the key encrypted
+    Setup,
     /// Run the interactive chat agent (REPL mode, non-TUI)
     Chat,
     /// Token‑usage proxy (starts the local proxy server)
@@ -107,6 +112,14 @@ fn main() -> Result<()> {
         }
         match cli.cmd {
             None => {
+                {
+                    use std::io::IsTerminal;
+                    if cacode_core::commands::setup::needs_setup(&config) && std::io::stdin().is_terminal() {
+                        commands::setup::run()?;
+                        let fresh = cacode_core::config::CaCodeConfig::load().unwrap_or_default();
+                        fresh.apply_to_env();
+                    }
+                }
                 let store = cacode_core::sessions::SessionStore::open_default();
                 let resume = match (&cli.resume, cli.continue_last) {
                     (Some(id), _) => Some(store.load(id)?),
@@ -116,8 +129,9 @@ fn main() -> Result<()> {
                 tui::run_tui(tui::TuiOptions { resume, permission_mode: mode, model: cli.model }).await?
             }
             Some(Commands::Sessions { all }) => cacode_core::commands::headless::list_sessions(all)?,
+            Some(Commands::Doctor) => std::process::exit(commands::doctor::run()?),
+            Some(Commands::Setup) => commands::setup::run()?,
             Some(Commands::About) => commands::about::run()?,
-            Some(Commands::Billing) => commands::billing::run()?,
             Some(Commands::Chat) => commands::chat::run().await?,
             Some(Commands::Monitor { endpoint, fallback, costs, port, max_rpm }) => {
                 commands::monitor::run_with_fallbacks(endpoint, fallback, costs, port, max_rpm).await?;

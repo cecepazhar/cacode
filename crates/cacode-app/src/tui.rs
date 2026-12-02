@@ -150,7 +150,6 @@ const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/provider", "Manage & switch AI providers (/provider add|list|<name>)"),
     ("/fallback", "Configure fallback routing tier (/fallback <1|2|3> <provider>)"),
     ("/theme", "Switch UI theme (/theme <classic|tokyo|nord|onedark|contrast|light>)"),
-    ("/pro", "Pro edition differentiation & license activation (/pro <key>)"),
     ("/mode", "Select thinking level: Fast, Analytical, Deep"),
     ("/settings", "Open BYOK settings & provider configuration"),
     ("/monitor", "View real-time token telemetry & proxy log"),
@@ -384,7 +383,7 @@ pub fn configure_agent(agent: &mut ReActAgent, config: &CaCodeConfig) {
     if let Some(m) = PermissionMode::parse(&config.permission_mode) {
         agent.permission_mode = m;
     }
-    agent.subagent_limit = if config.is_pro() { 49 } else { 5 };
+    agent.subagent_limit = config.max_subagents.clamp(1, 64);
     agent.max_steps = config.max_steps.max(1);
     agent.context_window_override = (config.context_window > 0).then_some(config.context_window);
     agent.sandbox = config.sandbox_config();
@@ -799,9 +798,6 @@ impl App {
         app
     }
 
-    pub fn is_pro(&self) -> bool {
-        self.config.is_pro()
-    }
 
     fn session(&self) -> &ChatSession {
         &self.sessions[self.active_session]
@@ -1175,7 +1171,6 @@ impl App {
                     "app_name" => Some(config.app_name.clone()),
                     "theme" => Some(config.theme.clone()),
                     "thinking_mode" => Some(config.thinking_mode.clone()),
-                    "pro_license_key" => config.pro_license_key.clone(),
                     "openai_api_key" => config.openai_api_key.clone(),
                     "openai_base_url" => config.openai_base_url.clone(),
                     "anthropic_api_key" => config.anthropic_api_key.clone(),
@@ -1190,7 +1185,7 @@ impl App {
                     label,
                     key,
                     value: raw.unwrap_or_default(),
-                    is_secret: key.contains("api_key") || key.contains("license"),
+                    is_secret: key.contains("api_key"),
                 }
             })
             .collect();
@@ -1266,7 +1261,6 @@ impl App {
                                 if cfg.anthropic_api_key.is_none() { cfg.anthropic_api_key = self.config.anthropic_api_key.clone(); }
                                 if cfg.router9_api_key.is_none() { cfg.router9_api_key = self.config.router9_api_key.clone(); }
                                 if cfg.antigravity_zen_api_key.is_none() { cfg.antigravity_zen_api_key = self.config.antigravity_zen_api_key.clone(); }
-                                if cfg.pro_license_key.is_none() { cfg.pro_license_key = self.config.pro_license_key.clone(); }
                                 for cp in cfg.custom_providers.iter_mut() {
                                     if cp.api_key.is_empty() {
                                         if let Some(cur) = self.config.custom_providers.iter().find(|c| c.id == cp.id) {
@@ -2534,44 +2528,8 @@ async fn handle_chat_key(
                         }
                         return Ok(());
                     }
-                    "/pro" => {
-                        if arg.is_empty() {
-                            let status = if app.is_pro() {
-                                "⭐ ACTIVE [PRO EDITION UNLOCKED]"
-                            } else {
-                                "FREE EDITION (Standard)"
-                            };
-                            let card = format!(
-                                "╔══════════════════════════════════════════════════════════════════════════════╗\n\
-                                 ║                          CACODE PRO DIFFERENTIATION                          ║\n\
-                                 ╠════════════════════════════════════════╦═════════════════════════════════════╣\n\
-                                 ║ FREE EDITION                           ║ PRO EDITION ($10/mo or Sovereign)   ║\n\
-                                 ╠════════════════════════════════════════╬═════════════════════════════════════╣\n\
-                                 ║ • Single AI provider                   ║ • 3-Tier Auto-Fallback & Zero-Down  ║\n\
-                                 ║ • Standard chat REPL                   ║ • Interactive Skill Wizards (@prd)  ║\n\
-                                 ║ • Classic dark theme only              ║ • 6 Premium Themes + Light Mode     ║\n\
-                                 ║ • Basic context window                 ║ • Ultra Context Compressor          ║\n\
-                                 ║ • Single session                       ║ • Multi-session Workspace (1-9)     ║\n\
-                                 ║ • Sequential execution                 ║ • Parallel Task Spawning            ║\n\
-                                 ╚════════════════════════════════════════╩═════════════════════════════════════╝\n\n\
-                                 Current Status: {}\n\
-                                 To activate Pro, run: `/pro <license-key>`",
-                                status
-                            );
-                            app.session_mut().messages.push(ChatMessage::plain("system", card));
-                        } else {
-                            app.config.pro_license_key = Some(arg.to_string());
-                            let _ = app.config.save();
-                            app.status_msg = "⭐ Pro license activated! [PRO] ✓".into();
-                            app.session_mut().messages.push(ChatMessage::plain(
-                                "system",
-                                format!("⭐ CACode PRO successfully activated with key '{}'!\nAll premium features unlocked: 3-Tier Auto-Fallback, Skill Wizards, Premium Themes, and Multi-Session Workspace.", arg),
-                            ));
-                        }
-                        return Ok(());
-                    }
                     "/help" => {
-                        app.session_mut().messages.push(ChatMessage::plain("system", "Available Commands:\n  /providers         - Probe & display local & free providers (Ollama, Zen)\n  /provider <name>   - Switch or configure provider (/provider add|list|<name>)\n  /fallback <1|2|3>  - Configure 3-tier auto-failover routing\n  /theme <name>      - Switch theme preset (classic, tokyo, nord, onedark, contrast, light)\n  /pro [key]         - Pro license activation & feature matrix\n  /models            - Pick model interactively\n  /mode              - Set thinking level (Fast, Analytical, Deep)\n  /settings          - Open BYOK config\n  /monitor           - View token telemetry log\n  /report            - View cost report\n  /skills            - Skills library\n  /todo <args>       - Task checklist (/todo add|done|list|clear)\n  /dev, @dev         - Development implementation protocol\n  /prd, @prd         - Interactive PRD authoring wizard\n  /audit, @audit     - Security & architecture whitebox audit\n  /fix, @fix         - Systematic 4-phase bugfix\n  /status            - Current system status\n  /sessions          - List chat sessions\n  /clear             - Clear chat\n  /export            - Export transcript to Markdown\n  /compress          - Summarise older context (runs in background)\n  /undo              - Revert the agent's last file edit\n  /permissions <m>   - ask | auto-edit | yolo | read-only\n  /jobs              - Background shell jobs\n  /version           - Show version\n  /exit              - Quit\nShortcuts: Tab (autocomplete), @path (file mention), Ctrl+R (history search), Alt/Ctrl+↑↓ (history), Shift+Enter (newline), Ctrl+T (new session), Ctrl+W (close), Ctrl+C (cancel turn), Esc (back to chat)\nApproval dialog: y approve · a always (session) · n reject · ↑↓ scroll diff"));
+                        app.session_mut().messages.push(ChatMessage::plain("system", "Available Commands:\n  /providers         - Probe & display local & free providers (Ollama, Zen)\n  /provider <name>   - Switch or configure provider (/provider add|list|<name>)\n  /fallback <1|2|3>  - Configure 3-tier auto-failover routing\n  /theme <name>      - Switch theme preset (classic, tokyo, nord, onedark, contrast, light)\n  /models            - Pick model interactively\n  /mode              - Set thinking level (Fast, Analytical, Deep)\n  /settings          - Open BYOK config\n  /monitor           - View token telemetry log\n  /report            - View cost report\n  /skills            - Skills library\n  /todo <args>       - Task checklist (/todo add|done|list|clear)\n  /dev, @dev         - Development implementation protocol\n  /prd, @prd         - Interactive PRD authoring wizard\n  /audit, @audit     - Security & architecture whitebox audit\n  /fix, @fix         - Systematic 4-phase bugfix\n  /status            - Current system status\n  /sessions          - List chat sessions\n  /clear             - Clear chat\n  /export            - Export transcript to Markdown\n  /compress          - Summarise older context (runs in background)\n  /undo              - Revert the agent's last file edit\n  /permissions <m>   - ask | auto-edit | yolo | read-only\n  /jobs              - Background shell jobs\n  /version           - Show version\n  /exit              - Quit\nShortcuts: Tab (autocomplete), @path (file mention), Ctrl+R (history search), Alt/Ctrl+↑↓ (history), Shift+Enter (newline), Ctrl+T (new session), Ctrl+W (close), Ctrl+C (cancel turn), Esc (back to chat)\nApproval dialog: y approve · a always (session) · n reject · ↑↓ scroll diff"));
                         return Ok(());
                     }
                     "/clear" => {
@@ -3285,9 +3243,6 @@ fn format_session_tabs_spans<'a>(app: &'a App, width: u16) -> Vec<Span<'a>> {
     let theme = &app.theme;
     let mut left_spans = Vec::new();
     left_spans.push(Span::raw(" "));
-    if app.is_pro() {
-        left_spans.push(Span::styled("[⭐ PRO] ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
-    }
     for (i, session) in app.sessions.iter().enumerate() {
         let label = short_name(&session.name);
         if i == app.active_session {
@@ -3352,12 +3307,9 @@ fn draw_welcome(f: &mut Frame, app: &App, area: Rect) {
     }
     for row in WELCOME_LINES {
         if row.contains("Sovereign") {
-            let mut spans = vec![
+            let spans = vec![
                 Span::styled(*row, Style::default().fg(theme.accent_alt).add_modifier(Modifier::BOLD)),
             ];
-            if app.is_pro() {
-                spans.push(Span::styled("  [⭐ PRO ACTIVE]", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
-            }
             lines.push(Line::from(spans));
         } else if row.starts_with("  •") {
             lines.push(Line::from(Span::styled(*row, Style::default().fg(theme.text_soft))));
@@ -3722,9 +3674,8 @@ fn draw_exit_confirmation(f: &mut Frame, app: &App, screen: Rect) {
 fn draw_sidebar_inspector(f: &mut Frame, app: &App, area: Rect) {
     let theme = &app.theme;
     let status_str = if app.is_thinking { "● Thinking..." } else { "○ Idle" };
-    let pro_badge = if app.is_pro() { " [⭐ PRO]" } else { "" };
     let title_span = Span::styled(
-        format!(" [ ⚡ RUNTIME{} · {} ] ", pro_badge, status_str),
+        format!(" [ ⚡ RUNTIME · {} ] ", status_str),
         Style::default().fg(theme.accent).add_modifier(Modifier::BOLD),
     );
 
@@ -4794,11 +4745,6 @@ fn draw_status(f: &mut Frame, app: &App, area: Rect) {
         Span::styled(format!("{} ", provider), Style::default().fg(theme.accent_alt)),
     ];
 
-    if app.is_pro() {
-        left_spans.push(Span::styled("· ", Style::default().fg(theme.text_muted)));
-        left_spans.push(Span::styled("[⭐ PRO] ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)));
-    }
-
     if app.sessions.len() > 1 {
         let busy = app.sessions.iter().filter(|s| s.is_busy()).count();
         left_spans.push(Span::styled("· ", Style::default().fg(theme.text_muted)));
@@ -5202,28 +5148,6 @@ mod tests {
         assert!(resolved_stack.contains("Tauri v2"));
         assert!(resolved_structure.contains("Modular Workspace"));
         assert_eq!(session.wizard_state, WizardState::None);
-    }
-
-    #[test]
-    fn test_pro_key_detection_and_badge_formatting() {
-        let mut cfg = CaCodeConfig::default();
-        assert!(!cfg.is_pro());
-
-        let app = App::new(cfg.clone());
-        assert!(!app.is_pro());
-        let spans_free = format_session_tabs_spans(&app, 120);
-        let free_text: String = spans_free.iter().map(|s| s.content.as_ref()).collect();
-        assert!(!free_text.contains("[⭐ PRO]"));
-
-        // Activate Pro key
-        cfg.pro_license_key = Some("CACD99-ABC123-6".to_string());
-        assert!(cfg.is_pro());
-
-        let app_pro = App::new(cfg);
-        assert!(app_pro.is_pro());
-        let spans_pro = format_session_tabs_spans(&app_pro, 120);
-        let pro_text: String = spans_pro.iter().map(|s| s.content.as_ref()).collect();
-        assert!(pro_text.contains("[⭐ PRO]"));
     }
 
     #[test]

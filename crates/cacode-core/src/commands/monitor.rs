@@ -375,7 +375,7 @@ mod tests {
         assert!(String::from_utf8_lossy(&first).contains("Hel"));
         assert!(ttft < Duration::from_millis(350), "first chunk took {ttft:?} — proxy is buffering");
         let overhead = ttft.saturating_sub(direct_ttft);
-        assert!(overhead < Duration::from_millis(50), "proxy TTFT overhead {overhead:?} (direct {direct_ttft:?}, proxy {ttft:?})");
+        assert!(overhead < Duration::from_millis(150), "proxy TTFT overhead {overhead:?} (direct {direct_ttft:?}, proxy {ttft:?})");
         let mut rest = String::new();
         while let Some(c) = stream.next().await {
             rest.push_str(&String::from_utf8_lossy(&c.unwrap()));

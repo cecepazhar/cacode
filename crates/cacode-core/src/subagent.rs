@@ -50,14 +50,14 @@ pub struct SubagentReport {
 fn success_claim_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(tests?\s+(all\s+)?pass(ed|ing)?|all\s+tests?\s+pass|passes|0 failed|build succeeded|compiles?( cleanly| successfully)?|fixed|resolved|works now|verified|lulus|berhasil|sudah (aman|beres|selesai)|tidak ada error|no errors?)\b").expect("static regex")
+        crate::text::static_regex(r"(?i)\b(tests?\s+(all\s+)?pass(ed|ing)?|all\s+tests?\s+pass|passes|0 failed|build succeeded|compiles?( cleanly| successfully)?|fixed|resolved|works now|verified|lulus|berhasil|sudah (aman|beres|selesai)|tidak ada error|no errors?)\b")
     })
 }
 
 /// Pull `{"summary":..,"claims":[..]}` out of the final message if present.
 fn parse_final(text: &str) -> (String, Vec<String>) {
     static FENCE: OnceLock<Regex> = OnceLock::new();
-    let re = FENCE.get_or_init(|| Regex::new(r"(?s)```json\s*(\{.*?\})\s*```").expect("static regex"));
+    let re = FENCE.get_or_init(|| crate::text::static_regex(r"(?s)```json\s*(\{.*?\})\s*```"));
     if let Some(c) = re.captures_iter(text).last().and_then(|c| c.get(1)) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(c.as_str()) {
             let summary = v.get("summary").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -80,7 +80,9 @@ pub fn verify(summary: &str, claims: &[String], evidence: &[Evidence]) -> (bool,
         return (false, "UNVERIFIED: claims success but ran no commands — treat as unproven".into());
     }
     let failing: Vec<&Evidence> = evidence.iter().filter(|e| e.exit_code != Some(0)).collect();
-    let last = evidence.last().expect("non-empty");
+    let Some(last) = evidence.last() else {
+        return (false, "UNVERIFIED: claims success but ran no commands — treat as unproven".into());
+    };
     if last.exit_code != Some(0) {
         return (false, format!("CONTRADICTED: claims success but the last command `{}` exited {:?}", last.command, last.exit_code));
     }

@@ -46,7 +46,7 @@ fn rules_for(ext: &str) -> Option<&'static LangRules> {
     static TS: OnceLock<LangRules> = OnceLock::new();
     static PY: OnceLock<LangRules> = OnceLock::new();
     static CS: OnceLock<LangRules> = OnceLock::new();
-    let r = |s: &str| Regex::new(s).expect("static regex");
+    let r = |s: &str| crate::text::static_regex(s);
     match ext {
         "rs" => Some(RS.get_or_init(|| LangRules {
             rules: vec![

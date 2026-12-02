@@ -63,7 +63,7 @@ impl Vault {
     }
 
     pub fn save(&self, secrets: &BTreeMap<String, String>) -> Result<()> {
-        let key = self.key(true)?.expect("created");
+        let key = self.key(true)?.ok_or_else(|| anyhow!("vault.key could not be created"))?;
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
         let mut nonce = [0u8; 12];
         getrandom::getrandom(&mut nonce).map_err(|e| anyhow!("OS RNG failed: {}", e))?;
