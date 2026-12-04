@@ -252,6 +252,10 @@ fn str_similarity(s1: &str, s2: &str) -> f64 {
     let s2_chars: Vec<char> = s2.chars().collect();
     let m = s1_chars.len();
     let n = s2_chars.len();
+    // Guard against O(m*n) CPU blow-up on attacker-controlled (model) input.
+    if m > 10_000 || n > 10_000 {
+        return 0.0;
+    }
     let max_len = m.max(n);
     if max_len == 0 {
         return 1.0;

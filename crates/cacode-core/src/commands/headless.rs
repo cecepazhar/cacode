@@ -43,6 +43,7 @@ impl OutputFormat {
 pub struct HeadlessOptions {
     pub prompt: String,
     pub format: OutputFormat,
+    pub input_format: String,
     pub permission_mode: Option<PermissionMode>,
     pub max_steps: Option<usize>,
     pub continue_last: bool,
@@ -106,93 +107,120 @@ pub async fn run(opts: HeadlessOptions) -> Result<i32> {
             None => eprintln!("[cacode] no previous session for {} — starting a new one", ws.display()),
         }
     }
-    let prompt = read_prompt(&opts.prompt)?;
-    if prompt.trim().is_empty() {
-        return Err(anyhow!("empty prompt"));
-    }
 
-    let (tx, mut rx) = mpsc::unbounded_channel();
-    let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
-    let cancel = CancellationToken::new();
-    let c2 = cancel.clone();
-    let ctrlc = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            c2.cancel();
+    // Collect prompts (single or stream-json from stdin).
+    let prompts: Vec<String> = if opts.input_format == "stream-json" && opts.prompt == "-" {
+        use std::io::BufRead;
+        let mut v = Vec::new();
+        for line in std::io::stdin().lock().lines() {
+            let line = line?;
+            let line = line.trim();
+            if line.is_empty() { continue; }
+            let val: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|_| json!({"prompt": line}));
+            let p = val.get("prompt").or_else(|| val.get("content")).or_else(|| val.get("message")).and_then(|x| x.as_str()).unwrap_or(line).to_string();
+            if !p.trim().is_empty() { v.push(p); }
         }
-    });
-    let started = Instant::now();
-    let mut worker = agent;
-    let handle = tokio::spawn(async move {
-        worker.event_tx = Some(tx);
-        worker.add_user(&prompt);
-        let outcome = worker.run_loop(Some(steer_rx), cancel).await;
-        let _ = worker.save_session(&SessionStore::open_default());
-        worker.detach_events();
-        (worker, outcome)
-    });
-
-    let mut tools: Vec<serde_json::Value> = Vec::new();
-    let mut last_text = String::new();
-    while let Some(ev) = rx.recv().await {
-        if let AgentEvent::ApprovalRequired(t) = &ev {
-            // nobody can answer: deny explicitly so the agent can adapt
-            t.respond(crate::events::ApprovalDecision::Reject(Some("headless mode: no interactive approver (use --permission-mode auto-edit or yolo)".into())));
-        }
-        match &ev {
-            AgentEvent::ToolOutput { tool, is_error, .. } => tools.push(json!({"tool": tool, "is_error": is_error})),
-            AgentEvent::AssistantChunk(c) if !c.trim().is_empty() => last_text = c.clone(),
-            AgentEvent::Thinking(t) if opts.format == OutputFormat::Text => eprintln!("· {}", t),
-            AgentEvent::ToolStart { tool, args } if opts.format == OutputFormat::Text => eprintln!("⚙ {} {}", tool, crate::text::truncate_chars(args, 160)),
-            _ => {}
-        }
-        if opts.format == OutputFormat::StreamJson {
-            if let Some(j) = event_json(&ev) {
-                println!("{}", j);
-            }
-        }
-    }
-    ctrlc.abort();
-    let (agent, outcome) = handle.await.map_err(|e| anyhow!("agent task failed: {}", e))?;
-    let (label, code) = match &outcome {
-        TurnOutcome::Finished => ("finished".to_string(), 0),
-        TurnOutcome::StepBudget => ("step_budget".into(), 2),
-        TurnOutcome::LoopDetected => ("loop_detected".into(), 2),
-        TurnOutcome::TokenBudget => ("token_budget".into(), 2),
-        TurnOutcome::Cancelled => ("cancelled".into(), 130),
-        TurnOutcome::Failed(e) => (format!("failed: {}", e), 1),
+        v
+    } else {
+        let p = read_prompt(&opts.prompt)?;
+        if p.trim().is_empty() { return Err(anyhow!("empty prompt")); }
+        vec![p]
     };
-    let files: Vec<String> = agent.tool_ctx.as_ref().and_then(|c| c.files_touched.lock().ok().map(|s| s.iter().cloned().collect())).unwrap_or_default();
-    match opts.format {
-        OutputFormat::Text => {
-            if !last_text.is_empty() {
-                println!("{}", last_text);
+    if prompts.is_empty() {
+        return Err(anyhow!("no prompts"));
+    }
+
+    let mut agent = agent;
+    let mut last_code = 0;
+    for prompt in prompts {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (_steer_tx, steer_rx) = mpsc::unbounded_channel::<String>();
+        let cancel = CancellationToken::new();
+        let c2 = cancel.clone();
+        let ctrlc = tokio::spawn(async move {
+            if tokio::signal::ctrl_c().await.is_ok() {
+                c2.cancel();
             }
-            if code != 0 {
-                eprintln!("[cacode] {}", label);
+        });
+        let started = Instant::now();
+        let worker = agent;
+        let handle = tokio::spawn(async move {
+            let mut worker = worker;
+            worker.event_tx = Some(tx);
+            worker.add_user(&prompt);
+            let outcome = worker.run_loop(Some(steer_rx), cancel).await;
+            let _ = worker.save_session(&SessionStore::open_default());
+            worker.detach_events();
+            (worker, outcome)
+        });
+
+        let mut tools: Vec<serde_json::Value> = Vec::new();
+        let mut last_text = String::new();
+        while let Some(ev) = rx.recv().await {
+            if let AgentEvent::ApprovalRequired(t) = &ev {
+                t.respond(crate::events::ApprovalDecision::Reject(Some("headless mode: no interactive approver (use --permission-mode auto-edit or yolo)".into())));
             }
-            eprintln!("[cacode] session {} · {} tokens{} · {:.1}s", agent.session_id, agent.total_usage.total_tokens, if agent.total_usage.estimated { " (est.)" } else { "" }, started.elapsed().as_secs_f64());
+            match &ev {
+                AgentEvent::ToolOutput { tool, is_error, .. } => tools.push(json!({"tool": tool, "is_error": is_error})),
+                AgentEvent::AssistantChunk(c) if !c.trim().is_empty() => last_text = c.clone(),
+                AgentEvent::Thinking(t) if opts.format == OutputFormat::Text => eprintln!("· {}", t),
+                AgentEvent::ToolStart { tool, args } if opts.format == OutputFormat::Text => eprintln!("⚙ {} {}", tool, crate::text::truncate_chars(args, 160)),
+                _ => {}
+            }
+            if opts.format == OutputFormat::StreamJson {
+                if let Some(j) = event_json(&ev) {
+                    println!("{}", j);
+                }
+            }
         }
-        _ => {
-            println!(
-                "{}",
-                json!({
-                    "type": "result",
-                    "outcome": label,
-                    "exit_code": code,
-                    "result": last_text,
-                    "session_id": agent.session_id,
-                    "provider": agent.provider.display_label(),
-                    "permission_mode": agent.permission_mode.label(),
-                    "usage": agent.total_usage,
-                    "llm_calls": agent.total_calls,
-                    "duration_ms": started.elapsed().as_millis() as u64,
-                    "tool_calls": tools,
-                    "files_touched": files,
-                })
-            );
+        ctrlc.abort();
+        let (worker_back, outcome) = handle.await.map_err(|e| anyhow!("agent task failed: {}", e))?;
+        agent = worker_back;
+        let (label, code) = match &outcome {
+            TurnOutcome::Finished => ("finished".to_string(), 0),
+            TurnOutcome::StepBudget => ("step_budget".into(), 2),
+            TurnOutcome::LoopDetected => ("loop_detected".into(), 2),
+            TurnOutcome::TokenBudget => ("token_budget".into(), 2),
+            TurnOutcome::Cancelled => ("cancelled".into(), 130),
+            TurnOutcome::Failed(e) => (format!("failed: {}", e), 1),
+        };
+        let files: Vec<String> = agent.tool_ctx.as_ref().and_then(|c| c.files_touched.lock().ok().map(|s| s.iter().cloned().collect())).unwrap_or_default();
+        match opts.format {
+            OutputFormat::Text => {
+                if !last_text.is_empty() {
+                    println!("{}", last_text);
+                }
+                if code != 0 {
+                    eprintln!("[cacode] {}", label);
+                }
+                eprintln!("[cacode] session {} · {} tokens{} · {:.1}s", agent.session_id, agent.total_usage.total_tokens, if agent.total_usage.estimated { " (est.)" } else { "" }, started.elapsed().as_secs_f64());
+            }
+            _ => {
+                println!(
+                    "{}",
+                    json!({
+                        "type": "result",
+                        "outcome": label,
+                        "exit_code": code,
+                        "result": last_text,
+                        "session_id": agent.session_id,
+                        "provider": agent.provider.display_label(),
+                        "permission_mode": agent.permission_mode.label(),
+                        "usage": agent.total_usage,
+                        "llm_calls": agent.total_calls,
+                        "duration_ms": started.elapsed().as_millis() as u64,
+                        "tool_calls": tools,
+                        "files_touched": files,
+                    })
+                );
+            }
+        }
+        last_code = code;
+        if code != 0 && code != 130 {
+            // continue processing remaining prompts
         }
     }
-    Ok(code)
+    Ok(last_code)
 }
 
 pub fn set_model(p: &mut crate::commands::chat::Provider, m: &str) {

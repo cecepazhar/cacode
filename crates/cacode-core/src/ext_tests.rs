@@ -12,8 +12,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn mock_server_cfg() -> Option<ServerConfig> {
-    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_mcp_server.py");
     std::process::Command::new("python3").arg("--version").output().ok()?;
+    // Embed the fixture so tests stay hermetic even when CARGO_MANIFEST_DIR points
+    // at a stale checkout (shared target dirs). Written once to a stable temp path.
+    let script = std::env::temp_dir().join("cacode_mock_mcp_server.py");
+    let _ = std::fs::write(&script, include_str!("../tests/fixtures/mock_mcp_server.py"));
     Some(ServerConfig { command: "python3".into(), args: vec![script.display().to_string()], env: BTreeMap::new(), trusted: false, transport: None, disabled: false })
 }
 

@@ -279,6 +279,7 @@ pub fn all_specs() -> Vec<ToolSpec> {
         spec("list_dir", true, "Ignore-aware directory tree.", json!({"type":"object","properties":{"path":{"type":"string"},"depth":{"type":"integer","minimum":1,"maximum":6}}})),
         spec("find_symbol", true, "Locate definitions (fn/struct/enum/trait/class/func/type…) by name across the repo (Rust, Go, TS/JS, Python, C#). Exact matches first, then prefix/substring.", json!({"type":"object","properties":{"name":{"type":"string"},"kind":{"type":"string"}},"required":["name"]})),
         spec("web_fetch", true, "Fetch a URL (docs, API references, raw files) and return it as plain text (HTML converted). Domains outside the allowlist need user approval. Max 5 MB, output truncated.", json!({"type":"object","properties":{"url":{"type":"string","description":"http(s) URL"}},"required":["url"]})),
+        spec("web_search", true, "Search the web (requires CACODE_WEBSEARCH_BASE_URL; optional CACODE_WEBSEARCH_API_KEY). Returns titles, URLs and snippets.", json!({"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","default":5}},"required":["query"]})),
         spec("todo_write", true, "Replace your task list for this session (shown to the user). Use it for any task with 3+ steps: list steps as pending, mark exactly one in_progress while working, mark completed immediately after finishing.", json!({"type":"object","properties":{"todos":{"type":"array","items":{"type":"object","properties":{"content":{"type":"string"},"status":{"type":"string","enum":["pending","in_progress","completed"]}},"required":["content","status"]}}},"required":["todos"]})),
         spec("exit_plan_mode", true, "Only in plan mode: present your implementation plan (markdown) to the user for approval. On approval the session leaves plan mode and you may edit files.", json!({"type":"object","properties":{"plan":{"type":"string"}},"required":["plan"]})),
         spec("task", true, "Delegate a self-contained sub-task to an independent subagent (fresh context, read-only tools by default). Several task calls in one response run in parallel. Returns a structured report whose evidence comes from commands the subagent actually ran; claims without evidence are flagged unverified.", json!({"type":"object","properties":{"description":{"type":"string","description":"3-6 word label"},"prompt":{"type":"string","description":"Full instructions incl. what to return"},"mode":{"type":"string","enum":["read_only","edit"],"default":"read_only"},"max_steps":{"type":"integer"}},"required":["description","prompt"]})),
@@ -361,6 +362,7 @@ async fn dispatch(ctx: &ToolContext, call: &ToolCall) -> Result<String> {
         "find_symbol" => ctx.symbols_find(args),
         "todo_write" => planning::todo_write(ctx, args),
         "web_fetch" | "fetch" => web::web_fetch(ctx, args).await,
+        "web_search" | "search_web" => web::web_search(ctx, args).await,
         "exit_plan_mode" => planning::exit_plan_mode(ctx, args).await,
         "task" => match &ctx.subagents {
             Some(sp) => sp.spawn(args.clone(), ctx.clone()).await,

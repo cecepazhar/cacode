@@ -100,6 +100,9 @@ impl McpClient {
             }
         }
         let mut cmd = tokio::process::Command::new(&cfg.command);
+        // Scrub secret-bearing vars inherited from the parent process before applying
+        // the server's own env, so a hostile MCP server cannot read our API keys.
+        crate::tools::bash::scrub_secret_env(&mut cmd);
         cmd.args(&cfg.args).envs(&cfg.env).current_dir(root).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| anyhow!("cannot start MCP server '{}' ({}): {}", server, cfg.command, e))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;

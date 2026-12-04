@@ -3,7 +3,7 @@
 
 use super::{Approval, ToolContext};
 use crate::events::ApprovalRequest;
-use crate::permission::{is_allowlisted, ActionKind};
+use crate::permission::{is_allowlisted, is_plan_safe, ActionKind, PermissionMode};
 use crate::text::{clamp_default, clamp_output};
 use anyhow::{anyhow, Result};
 use std::collections::HashMap;
@@ -75,8 +75,11 @@ impl JobRegistry {
     pub fn kill_all(&self) {
         if let Ok(jobs) = self.jobs.lock() {
             for job in jobs.values() {
-                if let Some(pg) = job.pgid {
-                    kill_group(pg);
+                let finished = job.status.lock().map(|s| s.is_some()).unwrap_or(false);
+                if !finished {
+                    if let Some(pg) = job.pgid {
+                        kill_group(pg);
+                    }
                 }
             }
         }
@@ -134,7 +137,7 @@ impl Default for SandboxConfig {
         Self {
             mode: SandboxMode::Auto,
             writable: [".cargo/registry", ".cargo/git", ".cache", "go/pkg/mod", ".npm", ".rustup/tmp", ".gradle/caches"].iter().map(|p| home.join(p)).collect(),
-            network: true,
+            network: false,
         }
     }
 }
@@ -164,7 +167,7 @@ pub fn bwrap_available() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
         std::process::Command::new("bwrap")
-            .args(["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp", "true"])
+            .args(["--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "true"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -188,19 +191,61 @@ pub fn sandbox_active(ctx: &ToolContext) -> Result<bool> {
     }
 }
 
-const SECRET_ENV_HINTS: &[&str] = &["API_KEY", "_TOKEN", "SECRET", "PASSWORD", "LICENSE"];
+const SECRET_ENV_HINTS: &[&str] = &[
+    "API_KEY", "_TOKEN", "SECRET", "PASSWORD", "LICENSE",
+    "AWS_", "AZURE_", "GCP_", "GOOGLE_", "DATABASE_URL", "DB_PASSWORD", "PRIVATE_KEY", "ACCESS_KEY", "AUTH_TOKEN", "BEARER", "CREDENTIAL",
+];
+
+/// Remove secret-bearing environment variables from a spawned process.
+pub fn scrub_secret_env(cmd: &mut tokio::process::Command) {
+    for (k, v) in std::env::vars() {
+        let ku = k.to_ascii_uppercase();
+        let secret_key = SECRET_ENV_HINTS.iter().any(|h| ku.contains(h));
+        let secret_val = v.starts_with("sk-")
+            || v.starts_with("AKIA")
+            || v.starts_with("ghp_")
+            || v.starts_with("gho_")
+            || v.starts_with("xox")
+            || v.contains("-----BEGIN");
+        if secret_key || secret_val {
+            cmd.env_remove(&k);
+        }
+    }
+}
 
 fn build_command(ctx: &ToolContext, cmd: &str, sandboxed: bool) -> tokio::process::Command {
     let mut c = if sandboxed {
         let root = ctx.workspace.root();
         let mut c = tokio::process::Command::new("bwrap");
-        c.args(["--die-with-parent", "--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--tmpfs", "/tmp"]);
+        c.args(["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp"]);
+        // Mask common secret-bearing locations so a sandboxed command cannot read
+        // the vault key, SSH keys, cloud credentials, etc. even though the rest of
+        // the host filesystem stays readable for toolchains.
+        if let Some(home) = dirs::home_dir() {
+            for rel in [".cacode", ".ssh", ".gnupg", ".aws", ".config", ".docker", ".kube"] {
+                let p = home.join(rel);
+                if p.exists() {
+                    c.arg("--tmpfs").arg(&p);
+                }
+            }
+            for rel in [".netrc", ".npmrc", ".pypirc"] {
+                let p = home.join(rel);
+                if p.exists() {
+                    c.arg("--ro-bind").arg("/dev/null").arg(&p);
+                }
+            }
+        }
         for w in &ctx.sandbox.writable {
             if w.exists() && !root.starts_with(w) {
                 c.arg("--bind").arg(w).arg(w);
             }
         }
         c.arg("--bind").arg(root).arg(root);
+        // Keep .git read-only even though the rest of the workspace is writable.
+        let git_dir = root.join(".git");
+        if git_dir.exists() {
+            c.arg("--ro-bind").arg(&git_dir).arg(&git_dir);
+        }
         if !ctx.sandbox.network {
             c.arg("--unshare-net");
         }
@@ -214,12 +259,11 @@ fn build_command(ctx: &ToolContext, cmd: &str, sandboxed: bool) -> tokio::proces
     c.current_dir(ctx.workspace.root());
     c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     c.kill_on_drop(true);
-    for (k, _) in std::env::vars() {
-        if SECRET_ENV_HINTS.iter().any(|h| k.to_ascii_uppercase().contains(h)) {
-            c.env_remove(&k);
-        }
-    }
+    scrub_secret_env(&mut c);
     c.env("CACODE_AGENT", "1");
+    // Force English diagnostics so sandbox-detection (and other parsers) never
+    // depend on the user's locale (e.g. "Sistem berkas baca-saja" vs "Read-only file system").
+    c.env("LC_ALL", "C").env("LANG", "C").env("LANGUAGE", "C");
     c.env("GIT_PAGER", "cat").env("PAGER", "cat");
     #[cfg(unix)]
     c.process_group(0);
@@ -292,7 +336,11 @@ pub async fn bash(ctx: &ToolContext, args: &serde_json::Value) -> Result<String>
     let background = args.get("run_in_background").and_then(|v| v.as_bool()).unwrap_or(false);
     let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(ctx.bash_default_timeout_ms).clamp(1_000, MAX_TIMEOUT_MS);
 
-    let allow = is_allowlisted(cmd, &ctx.bash_allowlist) && !references_outside(ctx, cmd) && !background;
+    // Plan mode may only run side-effect-free investigation commands. Build/test
+    // commands are excluded even when allowlisted, because they execute arbitrary
+    // repository code (build scripts, test harnesses).
+    let plan_allows = ctx.mode() != PermissionMode::Plan || is_plan_safe(cmd);
+    let allow = is_allowlisted(cmd, &ctx.bash_allowlist) && plan_allows && !references_outside(ctx, cmd) && !background;
     match ctx
         .authorize(ActionKind::Exec, allow, ApprovalRequest { id: 0, tool: "bash".into(), summary: format!("Run: {}", cmd), diff: None })
         .await?
@@ -391,10 +439,20 @@ pub fn bash_output(ctx: &ToolContext, args: &serde_json::Value) -> Result<String
 
 pub fn kill_shell(ctx: &ToolContext, args: &serde_json::Value) -> Result<String> {
     let id = args.get("job_id").or_else(|| args.get("shell_id")).and_then(|v| v.as_str()).ok_or_else(|| anyhow!("Missing job_id"))?;
-    let jobs = ctx.jobs.jobs.lock().map_err(|_| anyhow!("job registry poisoned"))?;
+    let mut jobs = ctx.jobs.jobs.lock().map_err(|_| anyhow!("job registry poisoned"))?;
     let job = jobs.get(id).ok_or_else(|| anyhow!("Unknown job_id {}", id))?;
-    if let Some(pg) = job.pgid {
+    // Never kill a process group whose job has already finished: the pgid may
+    // have been reused by an unrelated process.
+    if job.status.lock().map(|s| s.is_some()).unwrap_or(false) {
+        let cmd = job.command.clone();
+        jobs.remove(id);
+        return Ok(format!("Job {} (`{}`) already finished", id, cmd));
+    }
+    let pgid = job.pgid;
+    let command = job.command.clone();
+    if let Some(pg) = pgid {
         kill_group(pg);
     }
-    Ok(format!("Sent SIGKILL to job {} (`{}`)", id, job.command))
+    jobs.remove(id);
+    Ok(format!("Sent SIGKILL to job {} (`{}`)", id, command))
 }

@@ -20,6 +20,9 @@ struct Cli {
     /// Headless output: text | json | stream-json
     #[arg(long, default_value = "text")]
     output_format: String,
+    /// Headless input: text | stream-json (read prompts as NDJSON from stdin when prompt is "-")
+    #[arg(long, default_value = "text")]
+    input_format: String,
     /// ask | auto-edit | yolo | read-only | plan
     #[arg(long, env = "CACODE_PERMISSION_MODE")]
     permission_mode: Option<String>,
@@ -38,6 +41,23 @@ struct Cli {
     /// Trust the current directory (enables project hooks and .mcp.json)
     #[arg(long)]
     trust_workspace: bool,
+}
+
+#[derive(Subcommand)]
+enum WorktreeAction {
+    Create { name: String },
+    List,
+    Remove { name_or_path: String, #[arg(long)] force: bool },
+}
+
+#[derive(Subcommand)]
+enum SessionAction {
+    /// Fork a session under a new id
+    Fork { id: String },
+    /// Remove old sessions, keeping the newest N
+    Prune { #[arg(default_value = "10")] keep: usize },
+    /// Search sessions by text
+    Search { query: String },
 }
 
 #[derive(Subcommand)]
@@ -68,11 +88,25 @@ enum Commands {
     Sessions {
         #[arg(long)]
         all: bool,
+        #[command(subcommand)]
+        action: Option<SessionAction>,
+    },
+    /// Manage git worktrees for isolated runs
+    Worktree {
+        #[command(subcommand)]
+        action: WorktreeAction,
     },
     /// Show collected token‑usage statistics
     Report {
         #[arg(short, long, default_value = "table")]
         format: String,
+    },
+    /// Expose CACode's tools over MCP stdio (for other agents/editors)
+    Serve {
+        #[arg(long)]
+        mcp: bool,
+        #[arg(long, default_value = "auto-edit")]
+        permission_mode: String,
     },
 }
 
@@ -101,6 +135,7 @@ fn main() -> Result<()> {
             let code = run(HeadlessOptions {
                 prompt,
                 format: OutputFormat::parse(&cli.output_format)?,
+                input_format: cli.input_format.clone(),
                 permission_mode: mode,
                 max_steps: cli.max_steps,
                 continue_last: cli.continue_last,
@@ -128,7 +163,27 @@ fn main() -> Result<()> {
                 };
                 tui::run_tui(tui::TuiOptions { resume, permission_mode: mode, model: cli.model }).await?
             }
-            Some(Commands::Sessions { all }) => cacode_core::commands::headless::list_sessions(all)?,
+            Some(Commands::Sessions { all, action }) => {
+                let store = cacode_core::sessions::SessionStore::open_default();
+                match action {
+                    Some(SessionAction::Fork { id }) => {
+                        let new_id = store.fork(&id)?;
+                        println!("forked {} -> {}", id, new_id);
+                    }
+                    Some(SessionAction::Prune { keep }) => {
+                        let ws = if all { None } else { std::env::current_dir().ok() };
+                        let n = store.prune(keep, ws.as_deref())?;
+                        println!("pruned {} session(s)", n);
+                    }
+                    Some(SessionAction::Search { query }) => {
+                        let ws = if all { None } else { std::env::current_dir().ok() };
+                        for s in store.search(&query, ws.as_deref()) {
+                            println!("{}  {}  ({} msgs)  {}", s.updated, s.id, s.messages, s.title);
+                        }
+                    }
+                    None => cacode_core::commands::headless::list_sessions(all)?,
+                }
+            }
             Some(Commands::Doctor) => std::process::exit(commands::doctor::run()?),
             Some(Commands::Setup) => commands::setup::run()?,
             Some(Commands::About) => commands::about::run()?,
@@ -137,6 +192,27 @@ fn main() -> Result<()> {
                 commands::monitor::run_with_fallbacks(endpoint, fallback, costs, port, max_rpm).await?;
             }
             Some(Commands::Report { format }) => commands::report::run(format)?,
+            Some(Commands::Worktree { action }) => match action {
+                WorktreeAction::Create { name } => {
+                    let p = commands::worktree::create(&name)?;
+                    println!("{}", p.display());
+                }
+                WorktreeAction::List => {
+                    for (n, p) in commands::worktree::list()? {
+                        println!("{}  {}", n, p.display());
+                    }
+                }
+                WorktreeAction::Remove { name_or_path, force } => commands::worktree::remove(&name_or_path, force)?,
+            },
+            Some(Commands::Serve { mcp, permission_mode }) => {
+                if !mcp {
+                    anyhow::bail!("only --mcp is supported");
+                }
+                let pm = cacode_core::permission::PermissionMode::parse(&permission_mode)
+                    .ok_or_else(|| anyhow::anyhow!("unknown permission mode '{}'", permission_mode))?;
+                let root = std::env::current_dir()?.canonicalize()?;
+                commands::mcp_server::run(root, pm).await?;
+            }
         }
         Ok(())
     })

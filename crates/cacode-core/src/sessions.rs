@@ -107,6 +107,40 @@ impl SessionStore {
     pub fn latest_for(&self, workspace: &Path) -> Option<SessionRecord> {
         self.list(Some(workspace)).first().and_then(|s| self.load(&s.id).ok())
     }
+
+    /// Copy a session under a new id (fork).
+    pub fn fork(&self, id: &str) -> Result<String> {
+        let mut rec = self.load(id)?;
+        let new_id = new_id();
+        rec.id = new_id.clone();
+        rec.title = format!("{} (fork)", rec.title);
+        rec.updated = chrono::Local::now().to_rfc3339();
+        self.save(&rec)?;
+        Ok(new_id)
+    }
+
+    /// Remove sessions beyond `keep` (newest first), optionally scoped to a workspace.
+    /// Returns the number of sessions removed.
+    pub fn prune(&self, keep: usize, workspace: Option<&Path>) -> Result<usize> {
+        let mut list = self.list(workspace);
+        if list.len() <= keep { return Ok(0); }
+        list.sort_by(|a, b| b.updated.cmp(&a.updated).then(b.id.cmp(&a.id)));
+        let to_remove: Vec<String> = list[keep..].iter().map(|s| s.id.clone()).collect();
+        let n = to_remove.len();
+        for id in to_remove {
+            let _ = std::fs::remove_file(self.path(&id)?);
+        }
+        Ok(n)
+    }
+
+    /// Search sessions (title + message content) case-insensitively.
+    pub fn search(&self, query: &str, workspace: Option<&Path>) -> Vec<SessionSummary> {
+        let q = query.to_lowercase();
+        self.list(workspace).into_iter().filter(|s| {
+            s.title.to_lowercase().contains(&q)
+                || self.load(&s.id).map(|r| r.history.iter().any(|m| m.content.to_lowercase().contains(&q))).unwrap_or(false)
+        }).collect()
+    }
 }
 
 #[cfg(test)]

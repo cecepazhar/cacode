@@ -15,7 +15,10 @@ fn load() -> Vec<PathBuf> {
 
 pub fn is_trusted(root: &Path) -> bool {
     let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-    load().iter().any(|p| root.starts_with(p))
+    load().iter().any(|p| {
+        let p = std::path::Path::new(p).canonicalize().unwrap_or_else(|_| std::path::PathBuf::from(p));
+        root.starts_with(&p)
+    })
 }
 
 pub fn trust(root: &Path) -> anyhow::Result<()> {

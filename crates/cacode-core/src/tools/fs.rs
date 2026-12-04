@@ -109,9 +109,12 @@ pub fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     std::fs::create_dir_all(parent)?;
     let fname = path.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
-    let tmp = parent.join(format!(".{}.cacode-tmp-{}", fname, std::process::id()));
+    let mut rnd = [0u8; 8];
+    let _ = getrandom::getrandom(&mut rnd);
+    let tmp = parent.join(format!(".{}.cacode-tmp-{}-{}", fname, std::process::id(), hex::encode(rnd)));
     {
-        let mut f = std::fs::File::create(&tmp)?;
+        // create_new (O_EXCL|O_NOFOLLOW) refuses to follow a pre-planted symlink.
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
         f.write_all(content)?;
         f.sync_all()?;
     }
@@ -148,6 +151,22 @@ async fn commit_edit(ctx: &ToolContext, tool: &str, path: PathBuf, old: Option<V
         let now = std::fs::read(&path).unwrap_or_default();
         if &now != prev {
             return Err(anyhow!("StaleFile: {} changed while waiting for approval; re-read it", display));
+        }
+    }
+    // TOCTOU guard: ensure neither the target nor its parent was swapped to a
+    // symlink since resolution.
+    if let Some(parent) = path.parent() {
+        if let Ok(canon) = parent.canonicalize() {
+            if canon != parent {
+                return Err(anyhow!("PathChanged: {} parent was replaced; re-read", display));
+            }
+        }
+    }
+    if path.exists() {
+        if let Ok(canon) = path.canonicalize() {
+            if canon != path {
+                return Err(anyhow!("PathChanged: {} was replaced; re-read", display));
+            }
         }
     }
     ctx.undo.push(&path, old.as_deref())?;

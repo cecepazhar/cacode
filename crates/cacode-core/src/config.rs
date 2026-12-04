@@ -136,7 +136,7 @@ impl Default for CaCodeConfig {
             max_steps: default_max_steps(),
             sandbox: default_sandbox(),
             sandbox_writable: Vec::new(),
-            sandbox_network: true,
+            sandbox_network: false,
             web_allow_domains: Vec::new(),
         }
     }
@@ -177,7 +177,11 @@ impl CaCodeConfig {
         let mut cfg: CaCodeConfig = toml::from_str(&contents)?;
         let dir = path.parent().unwrap_or(std::path::Path::new("."));
         let vault = crate::vault::Vault::in_dir(dir);
-        let secrets = vault.load().unwrap_or_default();
+        let secrets = match vault.load() {
+            Ok(s) => s,
+            Err(_) if !dir.join("secrets.enc").exists() => std::collections::BTreeMap::new(),
+            Err(e) => return Err(e),
+        };
         let has_plaintext = SECRET_FIELDS.iter().any(|k| cfg.clone().secret_slot(k).map(|v| v.as_ref().map(|s| !s.is_empty()).unwrap_or(false)).unwrap_or(false))
             || cfg.custom_providers.iter().any(|c| !c.api_key.is_empty());
         for k in SECRET_FIELDS {
@@ -195,8 +199,9 @@ impl CaCodeConfig {
             }
         }
         if has_plaintext {
-            // best effort migration; never fail a load because of it
-            let _ = cfg.save_to(path);
+            // Propagate: save_to writes the vault first, then rewrites the TOML,
+            // so a vault failure must not be followed by a config rewrite.
+            cfg.save_to(path)?;
         }
         Ok(cfg)
     }

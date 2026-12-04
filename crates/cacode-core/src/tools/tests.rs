@@ -268,6 +268,8 @@ async fn plan_mode_blocks_edits_until_plan_approved() {
     let e = execute(&c, &call("edit_file", json!({"path": "a.txt", "old_string": "hello", "new_string": "bye"}))).await.unwrap_err();
     assert!(e.to_string().contains("plan mode"), "{e}");
     assert!(execute(&c, &call("bash", json!({"command": "git status"}))).await.is_ok(), "allowlisted read commands still run");
+    let build_err = execute(&c, &call("bash", json!({"command": "cargo test"}))).await.unwrap_err();
+    assert!(build_err.to_string().contains("plan mode"), "build/test commands are not auto-allowed in plan mode: {build_err}");
     let c2 = c.clone();
     let h = tokio::spawn(async move { execute(&c2, &call("exit_plan_mode", json!({"plan": "1. change hello to bye"}))).await });
     let mut changed = None;

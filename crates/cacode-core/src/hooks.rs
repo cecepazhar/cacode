@@ -17,6 +17,7 @@
 
 use anyhow::Result;
 use regex::Regex;
+use regex::RegexBuilder;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::Path;
@@ -81,7 +82,11 @@ impl HookSet {
                 Ok(h) => {
                     for (list, out) in [(h.pre_tool, &mut set.pre), (h.post_tool, &mut set.post)] {
                         for c in list {
-                            match Regex::new(&format!("^(?:{})$", c.matcher)) {
+                            if c.matcher.len() > 256 {
+                                set.errors.push(format!("{}: matcher too long", f.display()));
+                                continue;
+                            }
+                            match RegexBuilder::new(&format!("^(?:{})$", c.matcher)).size_limit(1 << 20).build() {
                                 Ok(re) => out.push(Hook { matcher: re, command: c.command, timeout: Duration::from_millis(c.timeout_ms.clamp(1_000, 600_000)) }),
                                 Err(e) => set.errors.push(format!("{}: bad matcher '{}': {}", f.display(), c.matcher, e)),
                             }
@@ -100,6 +105,7 @@ impl HookSet {
 
     async fn run(h: &Hook, root: &Path, payload: &serde_json::Value, tool: &str) -> (Option<i32>, String, String) {
         let mut cmd = tokio::process::Command::new("bash");
+        crate::tools::bash::scrub_secret_env(&mut cmd);
         cmd.arg("-c").arg(&h.command).current_dir(root).env("CACODE_TOOL", tool).env("CACODE_HOOK", "1");
         cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         let Ok(mut child) = cmd.spawn() else { return (None, String::new(), format!("cannot spawn hook `{}`", h.command)) };

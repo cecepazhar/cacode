@@ -65,7 +65,7 @@ pub const DEFAULT_BASH_ALLOWLIST: &[&str] = &[
 ];
 
 /// Shell meta characters that let a command chain into something else.
-const CHAIN_CHARS: &[&str] = &[";", "&&", "||", "|", "`", "$(", "${", ">", "<", "\n", "&"];
+const CHAIN_CHARS: &[&str] = &[";", "&&", "||", "|", "`", "$", ">", "<", "\n", "&"];
 /// Flags that turn an otherwise read-only command into a writer / executor.
 const DANGEROUS_FLAGS: &[&str] = &["-exec", "-execdir", "-delete", "-ok", "--output", "--exec", "-i"];
 
@@ -86,6 +86,23 @@ pub fn is_allowlisted(cmd: &str, allowlist: &[String]) -> bool {
 
 pub fn default_allowlist() -> Vec<String> {
     DEFAULT_BASH_ALLOWLIST.iter().map(|s| s.to_string()).collect()
+}
+
+/// Commands that are safe to run without side effects during plan-mode
+/// investigation. Build/test commands are deliberately excluded: they can
+/// execute arbitrary code from the repository (build scripts, test harnesses)
+/// even though they appear in `DEFAULT_BASH_ALLOWLIST` for normal modes.
+pub const PLAN_SAFE_ALLOWLIST: &[&str] = &[
+    "ls", "pwd", "cat", "head", "tail", "wc", "rg", "grep", "tree", "file", "stat", "du",
+    "echo", "which", "date", "uname",
+    "git status", "git diff", "git log", "git show", "git branch --show-current", "git rev-parse", "git blame",
+];
+
+/// True when `cmd` is an allowlisted, side-effect-free command that may run
+/// during plan-mode investigation. Build/test commands return false.
+pub fn is_plan_safe(cmd: &str) -> bool {
+    let allowlist: Vec<String> = PLAN_SAFE_ALLOWLIST.iter().map(|s| s.to_string()).collect();
+    is_allowlisted(cmd, &allowlist)
 }
 
 pub fn evaluate(mode: PermissionMode, kind: ActionKind, allowlisted: bool, session_always: bool) -> Verdict {
@@ -129,5 +146,16 @@ mod tests {
         assert_eq!(evaluate(PermissionMode::Ask, ActionKind::Exec, true, false), Verdict::Allow);
         assert!(matches!(evaluate(PermissionMode::ReadOnly, ActionKind::Edit, false, true), Verdict::Deny(_)));
         assert_eq!(evaluate(PermissionMode::Yolo, ActionKind::Exec, false, false), Verdict::Allow);
+    }
+
+    #[test]
+    fn plan_safe_excludes_build_commands() {
+        assert!(is_plan_safe("git status"));
+        assert!(is_plan_safe("ls -la"));
+        assert!(!is_plan_safe("cargo test"));
+        assert!(!is_plan_safe("cargo build"));
+        assert!(!is_plan_safe("npm test"));
+        assert!(!is_plan_safe("go build"));
+        assert!(!is_plan_safe("make test"));
     }
 }

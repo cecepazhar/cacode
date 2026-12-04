@@ -44,7 +44,21 @@ impl Vault {
         if let Some(parent) = self.key_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(&self.key_path, k)?;
+        // Write with 0600 from creation time to avoid a window where the key is
+        // world-readable under the process umask. On unix use O_CREAT with mode.
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.key_path)?;
+            f.write_all(&k)?;
+            f.sync_all()?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&self.key_path, k)?;
+            restrict(&self.key_path);
+        }
         restrict(&self.key_path);
         Ok(Some(k))
     }

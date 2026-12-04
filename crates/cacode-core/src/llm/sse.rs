@@ -102,10 +102,10 @@ impl StreamAccumulator {
                 }
                 if let Some(f) = tc.get("function") {
                     if let Some(n) = f.get("name").and_then(|n| n.as_str()) {
-                        e.name.push_str(n);
+                        if e.name.len() + n.len() <= 4 * 1024 * 1024 { e.name.push_str(n); }
                     }
                     match f.get("arguments") {
-                        Some(Value::String(a)) => e.args.push_str(a),
+                        Some(Value::String(a)) => { if e.args.len() + a.len() <= 4 * 1024 * 1024 { e.args.push_str(a); } }
                         Some(obj @ Value::Object(_)) => e.args = obj.to_string(),
                         _ => {}
                     }
@@ -113,7 +113,7 @@ impl StreamAccumulator {
             }
         }
         let text = delta.get("content").and_then(|c| c.as_str()).filter(|s| !s.is_empty())?;
-        self.content.push_str(text);
+        if self.content.len() + text.len() <= 4 * 1024 * 1024 { self.content.push_str(text); }
         Some(text.to_string())
     }
 
@@ -144,12 +144,13 @@ impl StreamAccumulator {
                 match d.get("type").and_then(|t| t.as_str()) {
                     Some("text_delta") => {
                         let t = d.get("text").and_then(|t| t.as_str())?;
-                        self.content.push_str(t);
+                        if self.content.len() + t.len() <= 4 * 1024 * 1024 { self.content.push_str(t); }
                         Some(t.to_string())
                     }
                     Some("input_json_delta") => {
                         if let Some(p) = d.get("partial_json").and_then(|p| p.as_str()) {
-                            self.calls.entry(idx).or_default().args.push_str(p);
+                            let e = self.calls.entry(idx).or_default();
+                            if e.args.len() + p.len() <= 4 * 1024 * 1024 { e.args.push_str(p); }
                         }
                         None
                     }
@@ -226,6 +227,9 @@ pub async fn read_stream(
         let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|e| LlmError::Network(e.to_string()))?;
         pending_utf8.extend_from_slice(&chunk);
+        if pending_utf8.len() > 16 * 1024 * 1024 {
+            return Err(LlmError::Network("stream exceeded 16MB buffer cap".into()));
+        }
         match std::str::from_utf8(&pending_utf8) {
             Ok(s) => {
                 buf.push_str(s);
@@ -236,6 +240,9 @@ pub async fn read_stream(
                 buf.push_str(std::str::from_utf8(&pending_utf8[..valid]).unwrap_or_default());
                 pending_utf8.drain(..valid);
             }
+        }
+        if buf.len() > 16 * 1024 * 1024 {
+            return Err(LlmError::Network("stream exceeded 16MB buffer cap".into()));
         }
         for data in drain_events(&mut buf) {
             if let Some(d) = acc.feed(&data) {
