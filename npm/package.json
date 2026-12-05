@@ -1,0 +1,27 @@
+{
+  "name": "@cecepazhar/cacode",
+  "version": "1.4.0",
+  "description": "Sovereign Rust CLI & chat agent — installs the prebuilt GitHub release binary",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cecepazhar/cacode.git"
+  },
+  "bin": {
+    "cacode": "bin/cacode.js"
+  },
+  "scripts": {
+    "postinstall": "node install.js"
+  },
+  "files": [
+    "install.js",
+    "bin/cacode.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": ["linux", "darwin", "win32"],
+  "cpu": ["x64", "arm64"],
+  "keywords": ["cli", "agent", "llm", "rust", "tui", "ai"]
+}

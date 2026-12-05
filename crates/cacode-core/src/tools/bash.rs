@@ -166,6 +166,9 @@ impl SandboxConfig {
 pub fn bwrap_available() -> bool {
     static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OK.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return false;
+        }
         std::process::Command::new("bwrap")
             .args(["--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp", "true"])
             .stdout(Stdio::null())
@@ -176,14 +179,33 @@ pub fn bwrap_available() -> bool {
     })
 }
 
+/// macOS `sandbox-exec` availability (deprecated but still present and the only
+/// built-in way to confine a child process without extra software).
+pub fn macos_sandbox_available() -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    std::process::Command::new("sandbox-exec")
+        .args(["-p", "(version 1)(allow default)", "true"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 /// Whether this context will wrap commands (`Err` = required but unavailable).
 pub fn sandbox_active(ctx: &ToolContext) -> Result<bool> {
     match ctx.sandbox.mode {
         SandboxMode::Off => Ok(false),
-        SandboxMode::Auto => Ok(cfg!(target_os = "linux") && bwrap_available()),
+        SandboxMode::Auto => Ok(bwrap_available() || macos_sandbox_available()),
         SandboxMode::Required => {
-            if cfg!(target_os = "linux") && bwrap_available() {
+            if bwrap_available() || macos_sandbox_available() {
                 Ok(true)
+            } else if cfg!(target_os = "windows") {
+                Err(anyhow!("sandbox=required is not supported on Windows yet; set CACODE_SANDBOX=auto (commands run unsandboxed)"))
+            } else if cfg!(target_os = "macos") {
+                Err(anyhow!("sandbox=required but sandbox-exec is unavailable; set CACODE_SANDBOX=auto"))
             } else {
                 Err(anyhow!("sandbox=required but bubblewrap (bwrap) is not available; install it or set CACODE_SANDBOX=auto"))
             }
@@ -214,7 +236,14 @@ pub fn scrub_secret_env(cmd: &mut tokio::process::Command) {
 }
 
 fn build_command(ctx: &ToolContext, cmd: &str, sandboxed: bool) -> tokio::process::Command {
-    let mut c = if sandboxed {
+    let mut c = if sandboxed && cfg!(target_os = "macos") {
+        let root = ctx.workspace.root();
+        let mut c = tokio::process::Command::new("sandbox-exec");
+        c.arg("-p").arg(macos_profile(ctx));
+        c.arg("bash").arg("-c").arg(cmd);
+        let _ = root;
+        c
+    } else if sandboxed {
         let root = ctx.workspace.root();
         let mut c = tokio::process::Command::new("bwrap");
         c.args(["--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/tmp"]);
@@ -268,6 +297,29 @@ fn build_command(ctx: &ToolContext, cmd: &str, sandboxed: bool) -> tokio::proces
     #[cfg(unix)]
     c.process_group(0);
     c
+}
+
+/// Seatbelt profile: allow everything except writes outside the workspace,
+/// private tmp and caches; network denied unless the config opts in.
+fn macos_profile(ctx: &ToolContext) -> String {
+    let mut p = String::from("(version 1)\n(allow default)\n(deny file-write*)\n");
+    for root in ctx.workspace.roots() {
+        p.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_scheme(root)));
+    }
+    for w in &ctx.sandbox.writable {
+        if w.exists() {
+            p.push_str(&format!("(allow file-write* (subpath \"{}\"))\n", escape_scheme(w)));
+        }
+    }
+    p.push_str("(allow file-write* (subpath \"/private/tmp\") (subpath \"/private/var/folders\"))\n");
+    if !ctx.sandbox.network {
+        p.push_str("(deny network*)\n");
+    }
+    p
+}
+
+fn escape_scheme(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn spawn_readers(child: &mut tokio::process::Child, out: Arc<Mutex<Captured>>) -> Vec<tokio::task::JoinHandle<()>> {

@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-1.3.0-blue?style=flat-square" />
+  <img alt="Version" src="https://img.shields.io/badge/version-1.4.0-blue?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust" />
 </p>
@@ -27,9 +27,15 @@ Full-lifecycle sovereign Rust development assistant with a **ReAct agent loop**,
 - **MCP client** — stdio MCP servers from `~/.cacode/mcp.json` or a trusted project's `.mcp.json` (Claude-compatible `mcpServers` format); tools appear as `mcp__<server>__<tool>`.
 - **Hooks** — `pre_tool` / `post_tool` shell hooks (`~/.cacode/hooks.toml`, project `.cacode/hooks.toml` when trusted); exit 2 blocks.
 - **Plan mode** — `/plan` or `--permission-mode plan`: read-only investigation, then the agent asks you to approve a plan.
-- **OS sandbox** — on Linux with bubblewrap, `bash` runs with the filesystem read-only except the workspace, a private /tmp and package caches (`sandbox = "auto" | "required" | "off"`).
+- **OS sandbox** — Linux bubblewrap and macOS `sandbox-exec`: `bash` runs with the filesystem read-only except the workspace, a private /tmp and package caches (`sandbox = "auto" | "required" | "off"`). Windows runs unsandboxed and `required` refuses; see [docs/SANDBOX.md](docs/SANDBOX.md).
 - **todo_write, web_fetch, prompt caching** — agent-managed task list in the TUI, docs fetching with a domain allowlist, Anthropic prompt caching with cache-aware cost.
 - **tree-sitter symbol index** — Rust, Go, TS/TSX/JS, Python, C# (regex fallback for files with syntax errors).
+- **Scheduled jobs** — `cacode cron add "0 2 * * *" "triage the repo"`, `cron list/remove/run`; each run is an isolated headless process with a log ([docs/CRON.md](docs/CRON.md)).
+- **ACP server** — `cacode acp` speaks Agent Client Protocol v1 over stdio for Zed and other editors ([docs/ACP.md](docs/ACP.md)).
+- **Native plugins** — process-backed tools from `~/.cacode/plugins/<name>/plugin.toml`, exposed as `plugin__<name>__<tool>` and gated like shell commands ([docs/PLUGINS.md](docs/PLUGINS.md)).
+- **Self-update** — `cacode update` downloads the matching GitHub release, verifies SHA-256 and replaces the running binary ([docs/UPDATE.md](docs/UPDATE.md)).
+- **npm distribution** — `npm install -g @cecepazhar/cacode` installs the prebuilt binary with checksum verification ([docs/NPM.md](docs/NPM.md)).
+- **Session commands** — `/add-dir`, `/btw`, `/loop` ([docs/SLASH_COMMANDS.md](docs/SLASH_COMMANDS.md)).
 - **Model-aware cost reports** — one pricing table (`~/.cacode/pricing.toml` overrides); estimated counts and unknown prices are flagged instead of silently reported.
 
 ## Free & open source
@@ -40,6 +46,8 @@ CACode is **100% free** (MIT OR Apache-2.0): no tiers, no license keys, no accou
 
 ```bash
 cargo install --path crates/cacode-app
+# or
+npm install -g @cecepazhar/cacode
 ```
 
 ## Usage
@@ -52,7 +60,14 @@ cacode report       # Show usage reports
 cacode about        # Product info and version
 cacode setup        # First-run wizard: pick a provider, key goes to the encrypted vault
 cacode doctor       # Check providers, keys, vault, sandbox, git, MCP (exit 1 on failure)
+cacode acp          # Agent Client Protocol server over stdio
+cacode update       # Self-update from the latest GitHub release
+cacode cron run     # Run due scheduled jobs
+cacode plugins list # Discovered native plugin tools
+cacode worktree create <name>
 ```
+
+Docs: [CRON](docs/CRON.md) · [ACP](docs/ACP.md) · [PLUGINS](docs/PLUGINS.md) · [SANDBOX](docs/SANDBOX.md) · [UPDATE](docs/UPDATE.md) · [NPM](docs/NPM.md) · [SLASH_COMMANDS](docs/SLASH_COMMANDS.md)
 
 ## Configuration
 
@@ -103,6 +118,7 @@ Runs 7 tasks (question, bug fix, feature + test, multi-file rename, subagents, r
 ```bash
 cargo test --workspace      # tests incl. mock-provider end-to-end agent tests
 cargo clippy --workspace --all-targets
+CACODE_BIN=target/debug/cacode ./evals/run.sh
 ```
 
 ## Author

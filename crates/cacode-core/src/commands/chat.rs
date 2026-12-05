@@ -101,6 +101,8 @@ pub struct ReActAgent {
     pub permission_mode: PermissionMode,
     /// Workspace root; `None` = current directory at turn start.
     pub workspace_root: Option<PathBuf>,
+    /// Directories added with `/add-dir` (read/write roots for this session).
+    pub extra_dirs: Vec<PathBuf>,
     pub max_steps: usize,
     pub max_tokens: u32,
     pub retry: RetryPolicy,
@@ -192,6 +194,7 @@ impl ReActAgent {
             creds,
             permission_mode: mode,
             workspace_root: None,
+            extra_dirs: Vec::new(),
             max_steps: env::var("CACODE_MAX_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_MAX_STEPS),
             max_tokens: 8192,
             retry: RetryPolicy::default(),
@@ -353,13 +356,23 @@ impl ReActAgent {
         let same_root = self.tool_ctx.as_ref().map(|c| c.workspace.root() == root).unwrap_or(false);
         if same_root {
             let mode = self.permission_mode;
+            let extras = self.extra_dirs.clone();
             if let Some(c) = self.tool_ctx.as_mut() {
                 if c.mode() != mode {
                     c.set_mode(mode);
                 }
+                for d in &extras {
+                    if !c.workspace.roots().any(|r| r == d.as_path()) {
+                        c.workspace.add_root(d)?;
+                    }
+                }
             }
         } else {
-            let mut ctx = ToolContext::new(Workspace::new(&root)?, self.permission_mode);
+            let mut ws = Workspace::new(&root)?;
+            for d in &self.extra_dirs {
+                ws.add_root(d)?;
+            }
+            let mut ctx = ToolContext::new(ws, self.permission_mode);
             ctx.sandbox = self.sandbox.clone();
             ctx.web_allowlist.extend(self.web_allow_domains.iter().cloned());
             self.tool_ctx = Some(if self.is_subagent { ctx } else { ctx.with_extensions() });
@@ -1065,7 +1078,7 @@ pub async fn run() -> Result<()> {
         }
         match input.split_whitespace().next().unwrap_or("") {
             "/help" => {
-                println!("/clear  /compress  /undo  /mode <ask|auto-edit|yolo|read-only>  /exit");
+                println!("/clear  /compress  /undo  /mode <ask|auto-edit|yolo|read-only>  /add-dir <path>  /loop <secs> <prompt>  /btw <note>  /exit");
                 continue;
             }
             "/clear" => {
@@ -1085,6 +1098,83 @@ pub async fn run() -> Result<()> {
                 match agent.ensure_tool_ctx().and_then(|c| c.undo.undo_last()) {
                     Ok(m) => println!("{}", m),
                     Err(e) => eprintln!("{}", e),
+                }
+                continue;
+            }
+            "/add-dir" => {
+                match input.split_whitespace().nth(1) {
+                    Some(dir) => match std::path::PathBuf::from(dir).canonicalize() {
+                        Ok(p) if p.is_dir() => {
+                            if agent.extra_dirs.iter().any(|d| d == &p) {
+                                println!("Already added: {}", p.display());
+                            } else {
+                                agent.extra_dirs.push(p.clone());
+                                agent.tool_ctx = None;
+                                match agent.ensure_tool_ctx() {
+                                    Ok(_) => println!("Added directory: {}", p.display()),
+                                    Err(e) => eprintln!("Added but context rebuild failed: {}", e),
+                                }
+                            }
+                        }
+                        Ok(p) => println!("Not a directory: {}", p.display()),
+                        Err(e) => println!("Cannot add {}: {}", dir, e),
+                    },
+                    None => println!("Usage: /add-dir <path>"),
+                }
+                continue;
+            }
+            "/btw" => {
+                let note = input.strip_prefix("/btw").unwrap_or("").trim();
+                if note.is_empty() {
+                    println!("Usage: /btw <note for the next turn>");
+                } else {
+                    agent.add_user(&format!("[btw from user, no reply needed yet] {}", note));
+                    println!("Noted for the next turn.");
+                }
+                continue;
+            }
+            "/loop" => {
+                let mut it = input.splitn(3, char::is_whitespace);
+                let _ = it.next();
+                let secs = it.next().and_then(|s| s.parse::<u64>().ok());
+                let prompt = it.next().unwrap_or("").trim().to_string();
+                if secs.is_none() || prompt.is_empty() {
+                    println!("Usage: /loop <seconds> <prompt>  (Ctrl-C stops)");
+                    continue;
+                }
+                let secs = secs.unwrap_or(60).max(1);
+                println!("Looping every {}s; Ctrl-C stops. Prompt: {}", secs, prompt);
+                loop {
+                    let (tx, mut rx) = mpsc::unbounded_channel();
+                    let (_stx, srx) = mpsc::unbounded_channel();
+                    let cancel = CancellationToken::new();
+                    let c2 = cancel.clone();
+                    let ctrlc = tokio::spawn(async move {
+                        if tokio::signal::ctrl_c().await.is_ok() {
+                            c2.cancel();
+                        }
+                    });
+                    let mut worker = agent.clone();
+                    let p = prompt.clone();
+                    let handle = tokio::spawn(async move {
+                        worker.run_turn(p, tx, srx, cancel).await;
+                        worker.detach_events();
+                        worker
+                    });
+                    while let Some(ev) = rx.recv().await {
+                        if let AgentEvent::ApprovalRequired(t) = &ev {
+                            t.respond(ApprovalDecision::Reject(Some("loop runs unattended".into())));
+                        }
+                    }
+                    match handle.await {
+                        Ok(w) => agent = w,
+                        Err(e) => { eprintln!("loop turn failed: {}", e); break; }
+                    }
+                    ctrlc.abort();
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(secs)) => {}
+                        _ = tokio::signal::ctrl_c() => { println!("Loop stopped."); break; }
+                    }
                 }
                 continue;
             }

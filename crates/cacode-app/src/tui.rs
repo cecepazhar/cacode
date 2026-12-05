@@ -731,6 +731,14 @@ struct App {
     approval_scroll: u16,
     file_cache: Option<(Instant, Vec<String>)>,
     pub theme: Theme,
+    /// `/loop <secs> <prompt>` — re-run a prompt until stopped.
+    loop_spec: Option<LoopSpec>,
+}
+
+struct LoopSpec {
+    secs: u64,
+    prompt: String,
+    next_at: Instant,
 }
 
 /// Messages from background jobs back to the UI thread.
@@ -792,6 +800,7 @@ impl App {
             approval_scroll: 0,
             file_cache: None,
             theme,
+            loop_spec: None,
         };
         app.refresh_skills();
         app.refresh_models_cache();
@@ -851,6 +860,20 @@ impl App {
         s.turn = Some(TurnRuntime { rx: ev_rx, steer_tx, cancel, started: Instant::now(), active_tool: None, streamed_chars: 0 });
         self.is_thinking = true;
         self.status_msg = format!("{} — reasoning…", session_name);
+    }
+
+    /// Start the next `/loop` iteration when the session is idle.
+    fn tick_loop(&mut self) {
+        let Some(spec) = &self.loop_spec else { return };
+        if Instant::now() < spec.next_at || self.session().is_busy() || self.is_thinking {
+            return;
+        }
+        let prompt = spec.prompt.clone();
+        let secs = spec.secs;
+        if let Some(s) = &mut self.loop_spec {
+            s.next_at = Instant::now() + std::time::Duration::from_secs(secs);
+        }
+        self.start_turn(prompt);
     }
 
     /// Forward a mid-run steering instruction to the active session's worker.
@@ -1656,6 +1679,7 @@ async fn event_loop(
 ) -> Result<()> {
     loop {
         app.drain_agent_events();
+        app.tick_loop();
         terminal.draw(|f| ui(f, app))?;
         if app.should_quit {
             app.cancel_all_turns();
@@ -2529,7 +2553,10 @@ async fn handle_chat_key(
                         return Ok(());
                     }
                     "/help" => {
-                        app.session_mut().messages.push(ChatMessage::plain("system", "Available Commands:\n  /providers         - Probe & display local & free providers (Ollama, Zen)\n  /provider <name>   - Switch or configure provider (/provider add|list|<name>)\n  /fallback <1|2|3>  - Configure 3-tier auto-failover routing\n  /theme <name>      - Switch theme preset (classic, tokyo, nord, onedark, contrast, light)\n  /models            - Pick model interactively\n  /mode              - Set thinking level (Fast, Analytical, Deep)\n  /settings          - Open BYOK config\n  /monitor           - View token telemetry log\n  /report            - View cost report\n  /skills            - Skills library\n  /todo <args>       - Task checklist (/todo add|done|list|clear)\n  /dev, @dev         - Development implementation protocol\n  /prd, @prd         - Interactive PRD authoring wizard\n  /audit, @audit     - Security & architecture whitebox audit\n  /fix, @fix         - Systematic 4-phase bugfix\n  /status            - Current system status\n  /sessions          - List chat sessions\n  /clear             - Clear chat\n  /export            - Export transcript to Markdown\n  /compress          - Summarise older context (runs in background)\n  /undo              - Revert the agent's last file edit\n  /permissions <m>   - ask | auto-edit | yolo | read-only\n  /jobs              - Background shell jobs\n  /version           - Show version\n  /exit              - Quit\nShortcuts: Tab (autocomplete), @path (file mention), Ctrl+R (history search), Alt/Ctrl+↑↓ (history), Shift+Enter (newline), Ctrl+T (new session), Ctrl+W (close), Ctrl+C (cancel turn), Esc (back to chat)\nApproval dialog: y approve · a always (session) · n reject · ↑↓ scroll diff"));
+                        app.session_mut().messages.push(ChatMessage::plain("system", "Available Commands:\n  /providers         - Probe & display local & free providers (Ollama, Zen)\n  /provider <name>   - Switch or configure provider (/provider add|list|<name>)\n  /fallback <1|2|3>  - Configure 3-tier auto-failover routing\n  /theme <name>      - Switch theme preset (classic, tokyo, nord, onedark, contrast, light)\n  /models            - Pick model interactively\n  /mode              - Set thinking level (Fast, Analytical, Deep)\n  /settings          - Open BYOK config\n  /monitor           - View token telemetry log\n  /report            - View cost report\n  /skills            - Skills library\n  /todo <args>       - Task checklist (/todo add|done|list|clear)\n  /dev, @dev         - Development implementation protocol\n  /prd, @prd         - Interactive PRD authoring wizard\n  /audit, @audit     - Security & architecture whitebox audit\n  /fix, @fix         - Systematic 4-phase bugfix\n  /status            - Current system status\n  /sessions          - List chat sessions\n  /clear             - Clear chat\n  /export            - Export transcript to Markdown\n  /compress          - Summarise older context (runs in background)\n  /undo              - Revert the agent's last file edit\n  /permissions <m>   - ask | auto-edit | yolo | read-only
+  /add-dir <path>    - Also read/write this directory for the session
+  /btw <note>        - Queue a note for the next turn without a reply
+  /loop <s> <prompt> - Re-run a prompt every s seconds (/loop stop)\n  /jobs              - Background shell jobs\n  /version           - Show version\n  /exit              - Quit\nShortcuts: Tab (autocomplete), @path (file mention), Ctrl+R (history search), Alt/Ctrl+↑↓ (history), Shift+Enter (newline), Ctrl+T (new session), Ctrl+W (close), Ctrl+C (cancel turn), Esc (back to chat)\nApproval dialog: y approve · a always (session) · n reject · ↑↓ scroll diff"));
                         return Ok(());
                     }
                     "/clear" => {
@@ -2577,6 +2604,54 @@ async fn handle_chat_key(
                                 cur.label()
                             ),
                         ));
+                        return Ok(());
+                    }
+                    "/add-dir" => {
+                        match std::path::PathBuf::from(arg).canonicalize() {
+                            Ok(p) if p.is_dir() => {
+                                let mut added = false;
+                                for sess in &mut app.sessions {
+                                    if !sess.agent.extra_dirs.iter().any(|d| d == &p) {
+                                        sess.agent.extra_dirs.push(p.clone());
+                                        sess.agent.tool_ctx = None;
+                                        added = true;
+                                    }
+                                }
+                                let msg = if added { format!("Added directory: {}", p.display()) } else { format!("Already added: {}", p.display()) };
+                                app.status_msg = msg.clone();
+                                app.session_mut().messages.push(ChatMessage::plain("system", msg));
+                            }
+                            Ok(p) => app.session_mut().messages.push(ChatMessage::plain("system", format!("Not a directory: {}", p.display()))),
+                            Err(e) => app.session_mut().messages.push(ChatMessage::plain("system", format!("Cannot add '{}': {}", arg, e))),
+                        }
+                        return Ok(());
+                    }
+                    "/btw" => {
+                        if arg.is_empty() {
+                            app.session_mut().messages.push(ChatMessage::plain("system", "Usage: /btw <note for the next turn>"));
+                        } else {
+                            app.session_mut().agent.add_user(&format!("[btw from user, no reply needed yet] {}", arg));
+                            app.session_mut().messages.push(ChatMessage::plain("system", format!("Noted: {}", arg)));
+                        }
+                        return Ok(());
+                    }
+                    "/loop" => {
+                        if arg == "stop" || arg == "off" {
+                            app.loop_spec = None;
+                            app.session_mut().messages.push(ChatMessage::plain("system", "Loop stopped."));
+                            return Ok(());
+                        }
+                        let mut it = arg.splitn(2, char::is_whitespace);
+                        let secs = it.next().and_then(|s| s.parse::<u64>().ok());
+                        let prompt = it.next().unwrap_or("").trim().to_string();
+                        match (secs, prompt.is_empty()) {
+                            (Some(secs), false) => {
+                                let secs = secs.max(1);
+                                app.loop_spec = Some(LoopSpec { secs, prompt: prompt.clone(), next_at: Instant::now() });
+                                app.session_mut().messages.push(ChatMessage::plain("system", format!("Looping every {}s: {}  (/loop stop to cancel)", secs, prompt)));
+                            }
+                            _ => app.session_mut().messages.push(ChatMessage::plain("system", "Usage: /loop <seconds> <prompt>  |  /loop stop")),
+                        }
                         return Ok(());
                     }
                     "/resume" => {

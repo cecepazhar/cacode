@@ -8,6 +8,8 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Workspace {
     root: PathBuf,
+    /// extra directories the user explicitly added this session (`/add-dir`).
+    extra_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +24,7 @@ impl Workspace {
             .as_ref()
             .canonicalize()
             .map_err(|e| anyhow!("Cannot open workspace root {}: {}", root.as_ref().display(), e))?;
-        Ok(Self { root })
+        Ok(Self { root, extra_roots: Vec::new() })
     }
 
     pub fn current_dir() -> Result<Self> {
@@ -33,14 +35,35 @@ impl Workspace {
         &self.root
     }
 
+    pub fn roots(&self) -> impl Iterator<Item = &Path> {
+        std::iter::once(self.root.as_path()).chain(self.extra_roots.iter().map(|p| p.as_path()))
+    }
+
+    /// Add an extra directory the tools may read/write. Rejects non-directories.
+    pub fn add_root(&mut self, dir: impl AsRef<Path>) -> Result<()> {
+        let p = dir.as_ref().canonicalize().map_err(|e| anyhow!("cannot open {}: {}", dir.as_ref().display(), e))?;
+        if !p.is_dir() {
+            return Err(anyhow!("{} is not a directory", p.display()));
+        }
+        if !self.roots().any(|r| r == p) {
+            self.extra_roots.push(p);
+        }
+        Ok(())
+    }
+
+    pub fn extra_roots(&self) -> &[PathBuf] {
+        &self.extra_roots
+    }
+
     /// Path relative to the root, for display.
     pub fn display(&self, p: &Path) -> String {
-        p.strip_prefix(&self.root)
-            .map(|r| {
+        for root in self.roots() {
+            if let Ok(r) = p.strip_prefix(root) {
                 let s = r.display().to_string();
-                if s.is_empty() { ".".to_string() } else { s }
-            })
-            .unwrap_or_else(|_| p.display().to_string())
+                return if s.is_empty() { ".".to_string() } else { s };
+            }
+        }
+        p.display().to_string()
     }
 
     /// Resolve `input` to an absolute path inside the workspace.
@@ -85,12 +108,12 @@ impl Workspace {
             resolved.push(part);
         }
 
-        if !resolved.starts_with(&self.root) {
+        if !self.roots().any(|r| resolved.starts_with(r)) {
             return Err(self.outside(input));
         }
 
         if access == Access::Write {
-            let rel = resolved.strip_prefix(&self.root).unwrap_or(&resolved);
+            let rel = self.roots().find_map(|r| resolved.strip_prefix(r).ok()).unwrap_or(&resolved);
             if rel.components().any(|c| c.as_os_str() == ".git") {
                 return Err(anyhow!("PermissionDenied: writing inside .git/ is not allowed ({})", input));
             }
@@ -124,6 +147,18 @@ mod tests {
             assert!(r.unwrap_err().to_string().contains("PathOutsideWorkspace"));
         }
         assert!(ws.resolve(".git/config", Access::Write).is_err());
+    }
+
+    #[test]
+    fn added_root_is_accessible() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        std::fs::write(other.path().join("b.txt"), "x").unwrap();
+        let mut ws = Workspace::new(dir.path()).unwrap();
+        assert!(ws.resolve(other.path().join("b.txt").to_str().unwrap(), Access::Read).is_err());
+        ws.add_root(other.path()).unwrap();
+        assert!(ws.resolve(other.path().join("b.txt").to_str().unwrap(), Access::Read).is_ok());
+        assert!(ws.resolve("../escape", Access::Read).is_err());
     }
 
     #[cfg(unix)]

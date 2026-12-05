@@ -61,6 +61,33 @@ enum SessionAction {
 }
 
 #[derive(Subcommand)]
+enum CronAction {
+    /// Schedule a prompt: `cacode cron add "0 2 * * *" "triage the repo"`
+    Add {
+        schedule: String,
+        prompt: String,
+        #[arg(long)] cwd: Option<String>,
+        #[arg(long, default_value = "auto-edit")] permission_mode: String,
+    },
+    /// List scheduled jobs
+    List,
+    /// Remove a job by id
+    Remove { id: String },
+    /// Run the scheduler in the foreground (ticks every 30s)
+    Run {
+        #[arg(long)] once: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PluginAction {
+    /// List discovered plugin tools
+    List,
+    /// Print the global plugin directory
+    Dir,
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Show the about page (project description, author, license)
     About,
@@ -100,6 +127,27 @@ enum Commands {
     Report {
         #[arg(short, long, default_value = "table")]
         format: String,
+    },
+    /// Schedule and run local agent jobs
+    Cron {
+        #[command(subcommand)]
+        action: CronAction,
+    },
+    /// Update the cacode binary from the latest GitHub release
+    Update {
+        /// Only report whether a newer release exists
+        #[arg(long)]
+        check: bool,
+        /// Reinstall even when the version matches
+        #[arg(long)]
+        force: bool,
+    },
+    /// Agent Client Protocol server (Zed and other ACP editors)
+    Acp,
+    /// Inspect native process plugins
+    Plugins {
+        #[command(subcommand)]
+        action: PluginAction,
     },
     /// Expose CACode's tools over MCP stdio (for other agents/editors)
     Serve {
@@ -204,6 +252,43 @@ fn main() -> Result<()> {
                 }
                 WorktreeAction::Remove { name_or_path, force } => commands::worktree::remove(&name_or_path, force)?,
             },
+            Some(Commands::Cron { action }) => {
+                let store = cacode_core::cron::CronStore::open_default();
+                match action {
+                    CronAction::Add { schedule, prompt, cwd, permission_mode } => {
+                        let cwd = cwd.unwrap_or_else(|| std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default());
+                        let job = store.add(&schedule, &prompt, &cwd, &permission_mode)?;
+                        println!("{}  {}  next {}", job.id, job.schedule, job.next_run);
+                    }
+                    CronAction::List => {
+                        for j in store.list() {
+                            println!("{}\t{}\t{}\t{}\t{}", j.id, j.next_run, j.schedule, j.last_status.as_deref().unwrap_or("-"), j.prompt);
+                        }
+                    }
+                    CronAction::Remove { id } => {
+                        if store.remove(&id)? { println!("removed {}", id); } else { println!("no such job: {}", id); }
+                    }
+                    CronAction::Run { once } => cacode_core::cron::run_loop(store, once).await?,
+                }
+            }
+            Some(Commands::Update { check, force }) => cacode_core::update::run(check, force).await?,
+            Some(Commands::Acp) => commands::acp::run().await?,
+            Some(Commands::Plugins { action }) => {
+                let root = std::env::current_dir()?.canonicalize()?;
+                let trusted = cacode_core::trust::is_trusted(&root);
+                let mgr = cacode_core::plugins::PluginManager::load(&root, trusted);
+                match action {
+                    PluginAction::List => {
+                        for s in mgr.specs() {
+                            println!("{}\t{}", s.name, s.description);
+                        }
+                    }
+                    PluginAction::Dir => {
+                        let dir = dirs::home_dir().unwrap_or_default().join(".cacode").join("plugins");
+                        println!("{}", dir.display());
+                    }
+                }
+            }
             Some(Commands::Serve { mcp, permission_mode }) => {
                 if !mcp {
                     anyhow::bail!("only --mcp is supported");

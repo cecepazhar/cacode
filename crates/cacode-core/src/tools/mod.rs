@@ -61,6 +61,7 @@ pub struct ToolContext {
     pub symbols: Arc<Mutex<Option<SymbolIndex>>>,
     pub subagents: Option<Arc<dyn SubagentSpawner>>,
     pub mcp: Option<Arc<crate::mcp::McpManager>>,
+    pub plugins: Option<Arc<crate::plugins::PluginManager>>,
     pub hooks: Arc<crate::hooks::HookSet>,
     /// Workspace is trusted (project hooks / MCP allowed).
     pub trusted: bool,
@@ -114,6 +115,7 @@ impl ToolContext {
             symbols: Arc::default(),
             subagents: None,
             mcp: None,
+            plugins: None,
             hooks: Arc::default(),
             trusted: false,
             todos: Arc::default(),
@@ -140,6 +142,7 @@ impl ToolContext {
         self.trusted = crate::trust::is_trusted(&root);
         self.hooks = Arc::new(crate::hooks::HookSet::load(&root, self.trusted));
         self.mcp = crate::mcp::McpManager::new(&root, crate::mcp::load_configs(&root, self.trusted));
+        self.plugins = Some(Arc::new(crate::plugins::PluginManager::load(&root, self.trusted)));
         self
     }
 
@@ -297,6 +300,9 @@ pub fn specs_for(ctx: &ToolContext) -> Vec<ToolSpec> {
     if let Some(m) = &ctx.mcp {
         v.extend(m.specs());
     }
+    if let Some(p) = &ctx.plugins {
+        v.extend(p.specs().into_iter().map(|s| ToolSpec { name: s.name, description: s.description, read_only: false, schema: s.schema }));
+    }
     v
 }
 
@@ -367,6 +373,17 @@ async fn dispatch(ctx: &ToolContext, call: &ToolCall) -> Result<String> {
         "task" => match &ctx.subagents {
             Some(sp) => sp.spawn(args.clone(), ctx.clone()).await,
             None => Err(anyhow!("task is not available here (subagents cannot spawn subagents)")),
+        },
+        other if other.starts_with("plugin__") => match &ctx.plugins {
+            Some(p) if p.has_tool(other) => {
+                let summary = format!("Run plugin tool: {}", other);
+                let req = ApprovalRequest { id: 0, tool: other.to_string(), summary, diff: None };
+                match ctx.authorize(ActionKind::Exec, false, req).await? {
+                    Approval::Granted => p.call(other, args, ctx.workspace.root()).await,
+                    Approval::Denied(reason) => Err(anyhow!("plugin tool denied: {}", reason)),
+                }
+            }
+            _ => Err(anyhow!("Unknown plugin tool: {}", other)),
         },
         other if other.starts_with("mcp__") => match &ctx.mcp {
             Some(m) => m.call(ctx, other, args).await,

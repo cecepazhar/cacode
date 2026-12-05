@@ -4,11 +4,13 @@
 
 pub mod commands;
 pub mod config;
+pub mod cron;
 pub mod events;
 pub mod hooks;
 pub mod llm;
 pub mod mcp;
 pub mod permission;
+pub mod plugins;
 pub mod pricing;
 pub mod provider_registry;
 pub mod repo_context;
@@ -20,6 +22,7 @@ pub mod text;
 pub mod tools;
 pub mod trust;
 pub mod types;
+pub mod update;
 pub mod usage_db;
 pub mod vault;
 #[cfg(test)]
